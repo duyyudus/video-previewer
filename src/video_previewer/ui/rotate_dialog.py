@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import config
-from ..media.aspect import AspectRatio
+from ..media.aspect import AspectRatio, ReshapeAxis
 from ..media.frames import FOLDER_SUFFIX, FrameFormat, FrameOptions
 from ..media.rotator import BACKUP_DIR_NAME, RotateDirection
 
@@ -51,24 +51,38 @@ def ask_overwrite(
 
 def ask_aspect_overwrite(
     parent: QWidget, filenames: Sequence[str], ratio: AspectRatio
-) -> bool | None:
-    """True: overwrite the originals; False: keep them in ``.vpbackup/``;
-    None: cancel the ratio change."""
+) -> tuple[bool, ReshapeAxis] | None:
+    """(overwrite, axis): overwrite True replaces the originals, False keeps
+    them in ``.vpbackup/``; axis is the side to rescale (width unless the
+    "vertically" box is ticked). None: cancel the ratio change."""
     count = len(filenames)
     what = f'"{filenames[0]}"' if count == 1 else f"{count} selected videos"
     box = QMessageBox(
         QMessageBox.Icon.Question,
         config.APP_NAME,
-        f"Stretch {what} to {ratio.label} and overwrite the original"
+        f"Change {what} to {ratio.label} and overwrite the original"
         f"{' file' if count == 1 else 's'}?",
         parent=parent,
     )
     box.setInformativeText(
-        f"The height is kept and the width is stretched or squashed to fit. "
-        f"Yes replaces the original. No keeps the original in a "
-        f"{BACKUP_DIR_NAME} folder next to it."
+        f"By default the height is kept and the width is stretched or "
+        f"squashed to fit. Yes replaces the original. No keeps the original "
+        f"in a {BACKUP_DIR_NAME} folder next to it."
     )
-    return _ask_yes_no_cancel(box, filenames)
+    vertical = QCheckBox(
+        "Stretch/squash vertically instead (keep the width, change the height)",
+        box,
+    )
+    vertical.setObjectName("aspectVertical")
+    vertical.setToolTip(
+        "Squashing adds no pixels, so it often keeps more quality than stretching."
+    )
+    box.setCheckBox(vertical)
+    overwrite = _ask_yes_no_cancel(box, filenames)
+    if overwrite is None:
+        return None
+    axis = ReshapeAxis.HEIGHT if vertical.isChecked() else ReshapeAxis.WIDTH
+    return overwrite, axis
 
 
 def ask_convert_overwrite(

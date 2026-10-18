@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from conftest import HAS_FFMPEG, make_video, pump
 from video_previewer import config
 from video_previewer.media import aspect, rotator
-from video_previewer.media.aspect import AspectRatio
+from video_previewer.media.aspect import AspectRatio, ReshapeAxis
 from video_previewer.media.rotator import SourceInfo
 from video_previewer.ui import rotate_dialog
 from video_previewer.ui.main_window import MainWindow
@@ -36,8 +36,11 @@ def _geometry(path: Path) -> tuple[int, int, str]:
 def test_presets_and_filter():
     labels = [r.label for r in aspect.PRESETS]
     assert labels[:5] == ["21:9", "16:9", "16:10", "3:2", "4:3"]
-    vf = AspectRatio(4, 3).video_filter
+    vf = AspectRatio(4, 3).video_filter()
     assert vf.startswith("scale=w=trunc(ih*4/3/2)*2:h=ih")
+    assert vf.endswith("setsar=1")
+    vf = AspectRatio(4, 3).video_filter(ReshapeAxis.HEIGHT)
+    assert vf.startswith("scale=w=iw:h=trunc(iw*3/4/2)*2")
     assert vf.endswith("setsar=1")
 
 
@@ -66,6 +69,10 @@ def test_already_at_tolerates_even_rounding():
     assert aspect.already_at(_info(854, 480), AspectRatio(16, 9))  # 853.3 -> 852
     assert not aspect.already_at(_info(1440, 1080), AspectRatio(16, 9))
     assert not aspect.already_at(_info(None, None), AspectRatio(16, 9))
+    vertical = ReshapeAxis.HEIGHT
+    assert aspect.already_at(_info(1920, 1080), AspectRatio(16, 9), vertical)
+    assert aspect.already_at(_info(854, 480), AspectRatio(16, 9), vertical)  # 480.4 -> 480
+    assert not aspect.already_at(_info(1920, 1440), AspectRatio(16, 9), vertical)
 
 
 def test_target_bitrate_scales_up_only():
@@ -76,6 +83,11 @@ def test_target_bitrate_scales_up_only():
     # Unknown geometry or bitrate: unchanged.
     assert aspect.target_bitrate(_info(None, None, 3_000_000), AspectRatio(16, 9)) == 3_000_000
     assert aspect.target_bitrate(_info(1440, 1080, None), AspectRatio(16, 9)) is None
+    # Vertically: 16:9 -> 4:3 at 1920 wide is 1080 -> 1440 tall, 4/3 the pixels;
+    # 4:3 -> 16:9 squashes 1440 -> 1080 tall and keeps the source bitrate.
+    vertical = ReshapeAxis.HEIGHT
+    assert aspect.target_bitrate(_info(1920, 1080, 3_000_000), AspectRatio(4, 3), vertical) == 4_000_000
+    assert aspect.target_bitrate(_info(1920, 1440, 3_000_000), AspectRatio(16, 9), vertical) == 3_000_000
 
 
 def test_reshape_file_encodes_at_scaled_bitrate(tmp_path, monkeypatch):
@@ -94,10 +106,10 @@ def test_reshape_file_encodes_at_scaled_bitrate(tmp_path, monkeypatch):
 def test_build_command_uses_ratio_filter_and_cuda(tmp_path):
     cmd = rotator.build_command(
         "ffmpeg-test", tmp_path / "a.mp4", tmp_path / "o.mp4",
-        AspectRatio(16, 9).video_filter, "h264_nvenc", 1000,
+        AspectRatio(16, 9).video_filter(), "h264_nvenc", 1000,
     )
     assert cmd[cmd.index("-hwaccel") + 1] == "cuda"
-    assert cmd[cmd.index("-vf") + 1] == f"{AspectRatio(16, 9).video_filter},{rotator.EVEN_SIZE}"
+    assert cmd[cmd.index("-vf") + 1] == f"{AspectRatio(16, 9).video_filter()},{rotator.EVEN_SIZE}"
     assert cmd[cmd.index("-c:a") + 1] == "copy"
 
 
@@ -134,6 +146,18 @@ def test_reshape_file_cpu_squashes_width_keeps_height(tmp_path):
     assert encoder == "libx264"
     w, h, sar = _geometry(out)
     assert (w, h) == (240, 180)
+    assert sar in ("1:1", "N/A")
+
+
+def test_reshape_file_cpu_squashes_height_keeps_width(tmp_path):
+    src = make_video(tmp_path / "clip.mp4", seconds=1.5, width=320, height=240)
+    out = tmp_path / "out.mp4"
+    aspect.reshape_file(
+        src, out, AspectRatio(16, 9), rotator.probe_source(src),
+        axis=ReshapeAxis.HEIGHT, use_cuda=False,
+    )
+    w, h, sar = _geometry(out)
+    assert (w, h) == (320, 180)
     assert sar in ("1:1", "N/A")
 
 
@@ -210,7 +234,8 @@ def test_change_ratio_keeps_backup_and_refreshes_row(
         assert win._encode_job is None
 
         monkeypatch.setattr(
-            rotate_dialog, "ask_aspect_overwrite", lambda parent, names, ratio: False
+            rotate_dialog, "ask_aspect_overwrite",
+            lambda parent, names, ratio: (False, ReshapeAxis.WIDTH),
         )
         win._change_ratio_selected(AspectRatio(4, 3))
         assert win._encode_dialog is not None and win._encode_dialog.isModal()
@@ -235,7 +260,8 @@ def test_change_ratio_skips_videos_already_at_target(
     original = a.read_bytes()
     monkeypatch.setattr(config, "ASPECT_USE_CUDA", False)
     monkeypatch.setattr(
-        rotate_dialog, "ask_aspect_overwrite", lambda parent, names, ratio: True
+        rotate_dialog, "ask_aspect_overwrite",
+        lambda parent, names, ratio: (True, ReshapeAxis.WIDTH),
     )
     notes: list[str] = []
     monkeypatch.setattr(
@@ -253,3 +279,46 @@ def test_change_ratio_skips_videos_already_at_target(
         assert len(notes) == 1 and "already 16:9" in notes[0] and "a.mp4" in notes[0]
     finally:
         win.close()
+
+
+def test_change_ratio_vertically_keeps_width(qapp, cache_dir, tmp_path, monkeypatch):
+    folder = tmp_path / "vids"
+    a = make_video(folder / "a.mp4", seconds=1, width=320, height=240)
+    monkeypatch.setattr(config, "ASPECT_USE_CUDA", False)
+    monkeypatch.setattr(
+        rotate_dialog, "ask_aspect_overwrite",
+        lambda parent, names, ratio: (True, ReshapeAxis.HEIGHT),
+    )
+    win = MainWindow()
+    try:
+        _open(win, qapp, folder, 1)
+        win.grid.selectAll()
+        win._change_ratio_selected(AspectRatio(16, 9))
+        assert pump(qapp, lambda: win._encode_job is None, timeout=120)
+        assert _geometry(a)[:2] == (320, 180)
+        assert sorted(p.name for p in folder.iterdir()) == ["a.mp4"]
+    finally:
+        win.close()
+
+
+@pytest.mark.parametrize("tick, axis", [(False, ReshapeAxis.WIDTH), (True, ReshapeAxis.HEIGHT)])
+def test_aspect_prompt_reports_axis(qapp, monkeypatch, tick, axis):
+    def fake_exec(box: QMessageBox) -> int:
+        box.checkBox().setChecked(tick)
+        box.button(QMessageBox.StandardButton.No).click()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    assert rotate_dialog.ask_aspect_overwrite(None, ["a.mp4"], AspectRatio(16, 9)) == (
+        False, axis,
+    )
+
+
+def test_aspect_prompt_cancel(qapp, monkeypatch):
+    def fake_exec(box: QMessageBox) -> int:
+        box.checkBox().setChecked(True)
+        box.button(QMessageBox.StandardButton.Cancel).click()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    assert rotate_dialog.ask_aspect_overwrite(None, ["a.mp4"], AspectRatio(16, 9)) is None

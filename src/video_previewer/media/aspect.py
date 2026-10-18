@@ -1,8 +1,12 @@
-"""ffmpeg-based aspect-ratio change (horizontal stretch / squash).
+"""ffmpeg-based aspect-ratio change (stretch / squash along one axis).
 
-The height stays as it is and the width is rescaled so the picture fills the
-target ratio exactly — nothing is cropped or padded. Square pixels are
-written (``setsar=1``) so every player shows the new shape.
+One side stays as it is and the other is rescaled so the picture fills the
+target ratio exactly — nothing is cropped or padded. By default the height
+is kept and the width changes (:attr:`ReshapeAxis.WIDTH`); keeping the width
+and changing the height instead (:attr:`ReshapeAxis.HEIGHT`) can be the
+better choice when it squashes rather than stretches, since squashing
+invents no pixels. Square pixels are written (``setsar=1``) so every player
+shows the new shape.
 
 Everything else follows :mod:`.rotator`: the video is re-encoded with the
 source codec (NVENC + CUDA decoding first, CPU fallback) at the source
@@ -22,9 +26,17 @@ import dataclasses
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 from .rotator import SourceInfo, reencode_file
+
+
+class ReshapeAxis(Enum):
+    """The side that is rescaled; the other one is kept."""
+
+    WIDTH = "width"    # keep the height, stretch/squash horizontally
+    HEIGHT = "height"  # keep the width, stretch/squash vertically
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,15 +49,20 @@ class AspectRatio:
         return f"{self.width}:{self.height}"
 
     def width_for(self, height: int) -> int:
-        """Output width at *height*: what :attr:`video_filter` produces."""
+        """Output width at *height* (even, as :meth:`video_filter` makes it)."""
         return int(height * self.width / self.height / 2) * 2
 
-    @property
-    def video_filter(self) -> str:
-        # Keep the (display-oriented) height; even width for 4:2:0 chroma.
-        return (
-            f"scale=w=trunc(ih*{self.width}/{self.height}/2)*2:h=ih,setsar=1"
-        )
+    def height_for(self, width: int) -> int:
+        """Output height at *width* (even, as :meth:`video_filter` makes it)."""
+        return int(width * self.height / self.width / 2) * 2
+
+    def video_filter(self, axis: ReshapeAxis = ReshapeAxis.WIDTH) -> str:
+        # Keep the (display-oriented) other side; even size for 4:2:0 chroma.
+        if axis is ReshapeAxis.HEIGHT:
+            scale = f"scale=w=iw:h=trunc(iw*{self.height}/{self.width}/2)*2"
+        else:
+            scale = f"scale=w=trunc(ih*{self.width}/{self.height}/2)*2:h=ih"
+        return f"{scale},setsar=1"
 
 
 #: Context-menu presets, widest first.
@@ -61,26 +78,40 @@ PRESETS: tuple[AspectRatio, ...] = (
 )
 
 
-def already_at(info: SourceInfo, ratio: AspectRatio) -> bool:
-    """True when *info*'s picture already has *ratio* (re-encoding would only
-    cost quality). Unknown geometry is never "already there"."""
+def _sides(
+    info: SourceInfo, ratio: AspectRatio, axis: ReshapeAxis
+) -> tuple[int, int] | None:
+    """(source, output) length of the rescaled side; None if unknown."""
     w, h = info.display_width, info.display_height
     if not w or not h:
-        return False
-    # The filter rounds to an even width: within a couple of pixels is a match.
-    return abs(ratio.width_for(h) - w) <= 2
+        return None
+    if axis is ReshapeAxis.HEIGHT:
+        return h, ratio.height_for(w)
+    return w, ratio.width_for(h)
 
 
-def target_bitrate(info: SourceInfo, ratio: AspectRatio) -> int | None:
-    """Source video bitrate scaled by the width gain (never below the source).
+def already_at(
+    info: SourceInfo, ratio: AspectRatio, axis: ReshapeAxis = ReshapeAxis.WIDTH
+) -> bool:
+    """True when *info*'s picture already has *ratio* (re-encoding would only
+    cost quality). Unknown geometry is never "already there"."""
+    sides = _sides(info, ratio, axis)
+    # The filter rounds to an even size: within a couple of pixels is a match.
+    return sides is not None and abs(sides[1] - sides[0]) <= 2
+
+
+def target_bitrate(
+    info: SourceInfo, ratio: AspectRatio, axis: ReshapeAxis = ReshapeAxis.WIDTH
+) -> int | None:
+    """Source video bitrate scaled by the pixel gain (never below the source).
 
     A stretch adds interpolated pixels only; scaling the bitrate with the
     pixel count slightly overshoots what they need, erring toward quality.
     """
-    bitrate, w, h = info.video_bitrate, info.display_width, info.display_height
-    if not bitrate or not w or not h:
-        return bitrate
-    return round(bitrate * max(1.0, ratio.width_for(h) / w))
+    sides = _sides(info, ratio, axis)
+    if not info.video_bitrate or sides is None:
+        return info.video_bitrate
+    return round(info.video_bitrate * max(1.0, sides[1] / sides[0]))
 
 
 def temp_output_path(src: Path) -> Path:
@@ -94,22 +125,23 @@ def reshape_file(
     ratio: AspectRatio,
     info: SourceInfo | None,
     *,
+    axis: ReshapeAxis = ReshapeAxis.WIDTH,
     use_cuda: bool,
     on_progress: Callable[[float], None] | None = None,
     on_encoder: Callable[[str], None] | None = None,
     cancel_event: threading.Event | None = None,
     ffmpeg: str | None = None,
 ) -> str:
-    """Encode *src* stretched to *ratio* into *out*; returns the encoder used.
+    """Encode *src* stretched along *axis* to *ratio* into *out*; returns the encoder used.
 
     Raises :class:`rotator.RotateCancelledError` on cancel and
     :class:`rotator.RotateError` when every encoder failed; *out* never
     survives either.
     """
     if info is not None:
-        info = dataclasses.replace(info, video_bitrate=target_bitrate(info, ratio))
+        info = dataclasses.replace(info, video_bitrate=target_bitrate(info, ratio, axis))
     return reencode_file(
-        src, out, ratio.video_filter, info,
+        src, out, ratio.video_filter(axis), info,
         use_cuda=use_cuda, on_progress=on_progress, on_encoder=on_encoder,
         cancel_event=cancel_event, ffmpeg=ffmpeg, action="changing ratio of",
     )

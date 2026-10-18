@@ -18,7 +18,7 @@ from PySide6.QtCore import QObject, Signal
 
 from .. import config
 from ..media import aspect, rotator
-from ..media.aspect import AspectRatio
+from ..media.aspect import AspectRatio, ReshapeAxis
 from .encode_job import EncodeJob
 
 log = logging.getLogger(__name__)
@@ -49,11 +49,13 @@ class AspectJob(EncodeJob):
         overwrite: bool,
         signals: AspectSignals,
         use_cuda: bool | None = None,
+        axis: ReshapeAxis = ReshapeAxis.WIDTH,
     ) -> None:
         super().__init__(
             paths, signals, config.ASPECT_USE_CUDA if use_cuda is None else use_cuda
         )
         self._ratio = ratio
+        self._axis = axis
         self._overwrite = overwrite
 
     def _new_report(self) -> AspectReport:
@@ -69,13 +71,14 @@ class AspectJob(EncodeJob):
     def _process_one(
         self, src: Path, info: rotator.SourceInfo, report: AspectReport
     ) -> None:
-        if aspect.already_at(info, self._ratio):
+        if aspect.already_at(info, self._ratio, self._axis):
             report.skipped.append(src.name)
             return
         tmp = aspect.temp_output_path(src)
         try:
             encoder = aspect.reshape_file(
                 src, tmp, self._ratio, info,
+                axis=self._axis,
                 use_cuda=self._use_cuda,
                 on_progress=self._emit,
                 on_encoder=self._on_encoder,
@@ -96,7 +99,8 @@ class AspectJob(EncodeJob):
             report.failed.append(f"{src.name}: {exc.strerror or exc}")
             return
         log.info(
-            "changed ratio of %s to %s with %s%s", src, self._ratio.label, encoder,
+            "changed ratio of %s to %s (%s) with %s%s",
+            src, self._ratio.label, self._axis.value, encoder,
             f" (original kept at {backup})" if backup else "",
         )
         report.changed.append(src)

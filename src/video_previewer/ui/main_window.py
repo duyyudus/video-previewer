@@ -116,7 +116,7 @@ class MainWindow(QMainWindow):
         # Tile context menu -> Rotate: re-encode the selection rotated 90°
         # behind an app-modal progress dialog.
         self._grid.rotate_requested.connect(self._rotate_selected)
-        # Tile context menu -> Change ratio: same flow, horizontal stretch.
+        # Tile context menu -> Change ratio: same flow, one-axis stretch.
         self._grid.aspect_requested.connect(self._change_ratio_selected)
         # Tile context menu -> Convert to MP4: same flow (remux or re-encode).
         self._grid.convert_requested.connect(self._convert_selected)
@@ -1088,7 +1088,8 @@ class MainWindow(QMainWindow):
             )
 
     def _change_ratio_selected(self, ratio: AspectRatio) -> None:
-        """Stretch/squash the selected videos horizontally to *ratio*.
+        """Stretch/squash the selected videos to *ratio*, horizontally or
+        vertically as the prompt says.
 
         Same flow as :meth:`_rotate_selected`: overwrite-or-backup prompt,
         then an off-thread re-encode behind the app-modal progress dialog.
@@ -1096,15 +1097,18 @@ class MainWindow(QMainWindow):
         items = self._encode_candidates("Changing the ratio of")
         if not items:
             return
-        overwrite = rotate_dialog.ask_aspect_overwrite(
+        answer = rotate_dialog.ask_aspect_overwrite(
             self, [item.filename for item in items], ratio
         )
-        if overwrite is None:
+        if answer is None:
             return
+        overwrite, axis = answer
         signals = AspectSignals(self)
         signals.file_done.connect(self._on_video_reencoded)
         signals.finished.connect(self._on_aspect_finished)
-        job = AspectJob([item.path for item in items], ratio, overwrite, signals)
+        job = AspectJob(
+            [item.path for item in items], ratio, overwrite, signals, axis=axis
+        )
         self._start_encode_job(items, job, signals, f"Changing ratio to {ratio.label}")
 
     def _on_aspect_finished(self, report: AspectReport) -> None:

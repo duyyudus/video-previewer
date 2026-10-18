@@ -94,8 +94,9 @@ src/video_previewer/
 │   ├── rotator.py     # 90° rotation re-encode (source codec + bitrate,
 │   │                  #   NVENC/CUDA first, CPU fallback) + install with
 │   │                  #   optional .vpbackup/ of the original
-│   ├── aspect.py      # Change ratio: stretch/squash the width to a
-│   │                  #   preset ratio (height kept); bitrate scales up
+│   ├── aspect.py      # Change ratio: stretch/squash the width (height
+│   │                  #   kept) or, if the prompt's box is ticked, the
+│   │                  #   height (width kept) to a preset ratio; bitrate scales up
 │   │                  #   with the stretch, videos already at the ratio
 │   │                  #   are skipped; rides rotator's re-encode +
 │   │                  #   install helpers
