@@ -8,7 +8,6 @@ the shared player; this class only handles UI state.
 from __future__ import annotations
 
 import logging
-import shutil
 import time
 from collections.abc import Callable
 from enum import StrEnum
@@ -68,6 +67,7 @@ from ..workers.aspect_worker import AspectJob, AspectReport, AspectSignals
 from ..workers.convert_worker import ConvertJob, ConvertReport, ConvertSignals
 from ..workers.encode_job import EncodeJob
 from ..workers.frames_worker import FramesJob, FramesReport, FramesSignals
+from ..workers.move_worker import MoveJob, MoveReport, MoveRequest, MoveSignals
 from ..workers.rotate_worker import RotateJob, RotateReport, RotateSignals
 from ..workers.scanner import ScanResult, ScanSignals, Scanner
 from ..workers.thumbnail_worker import ThumbnailQueue
@@ -125,7 +125,13 @@ class MainWindow(QMainWindow):
         self._grid.extract_frames_requested.connect(self._extract_frames_selected)
         # The one running rotate/ratio/convert/extract job and its progress dialog.
         self._encode_job: EncodeJob | None = None
-        self._encode_dialog: rotate_dialog.RotateProgressDialog | None = None
+        self._encode_dialog: rotate_dialog.JobProgressDialog | None = None
+        # The one running drag-to-move job and its progress dialog. Moving
+        # happens off the GUI thread so the dialog can paint progress; the
+        # cache/model migration lands back here when the job reports.
+        self._move_job: MoveJob | None = None
+        self._move_dialog: rotate_dialog.JobProgressDialog | None = None
+        self._move_pre_failed: list[str] = []
         # The sidebar tree is created here too: its double-click loads a
         # folder into the grid through the same funnel as the picker.
         self._sidebar = FolderSidebar(self)
@@ -160,6 +166,11 @@ class MainWindow(QMainWindow):
         self._scan_signals = ScanSignals(self)
         self._scan_gen = 0
         self._active_scans: set[int] = set()
+        # A scan that finishes while a move job is running is held back until
+        # the move has migrated its cache/scan rows: its ``fresh`` list was
+        # captured before the move, so applying it mid-flight would purge the
+        # rows the move is about to migrate.
+        self._pending_scan_result: tuple[ScanResult, int] | None = None
         # Renames done since the current folder was opened:
         # normalized old path -> new path. A scan's fresh-file list is
         # captured while walking, but its purge runs when it finishes, so a
@@ -610,7 +621,11 @@ class MainWindow(QMainWindow):
 
     def _on_files_dropped(self, paths: list, folder: str) -> None:
         """A sidebar drop: move the dropped files into the target folder."""
+        # The sidebar handled the drop, so drag_finished must not treat the
+        # same gesture as an external move.
         self._drop_handled_internally = True
+        if self._closing or self._move_job is not None:
+            return
         self._move_videos([Path(p) for p in paths], Path(folder))
 
     def _on_drag_finished(self, paths: list, action: Qt.DropAction) -> None:
@@ -661,22 +676,22 @@ class MainWindow(QMainWindow):
                 )
 
     def _move_videos(self, paths: list[Path], target: Path) -> None:
-        """Move the given files into *target*, migrating caches and rows.
+        """Move the given files into *target* behind a progress dialog.
 
-        Mirrors :meth:`_rename_selected` for a batch across folders: every
-        move changes the file's cache identity (``vid`` hashes the path), so
-        the cached row + JPEG are migrated (rule 4), the scan cache is
-        patched, the in-flight-scan remap is recorded, and the model row is
-        replaced in place (its resort moves the tile; the persistent-index
-        remap carries the selection along). ``shutil.move`` rather than
-        ``Path.rename`` because the target may live on another volume.
+        The filesystem work runs in :class:`MoveJob` so the GUI thread keeps
+        painting the app-modal progress dialog (a cross-volume copy of several
+        large videos used to freeze the window for the whole operation). The
+        GUI thread resolves the candidates up front, then migrates each
+        finished file's cache identity (``vid`` hashes the path), patches the
+        scan cache, records the in-flight-scan remap, and replaces/removes the
+        model row. A cancel keeps the files already moved consistent and
+        leaves the rest untouched.
         """
-        if self._closing or not target.is_dir():
+        if self._closing or self._move_job is not None or not target.is_dir():
             return
-        self._player.leave()
-        self._grid.clear_hover()
+        requests: list[MoveRequest] = []
+        items: list[VideoItem] = []
         failed: list[str] = []
-        moved = 0
         for src in paths:
             row = self._model.row_for(src)
             if row is None:
@@ -690,41 +705,58 @@ class MainWindow(QMainWindow):
             if new_path.exists():
                 failed.append(f"{item.filename} (target already exists)")
                 continue
-            try:
-                shutil.move(str(item.path), str(new_path))
-            except OSError as exc:
-                failed.append(f"{item.filename}: {exc.strerror or exc}")
-                continue
-            moved += 1
-            st = new_path.stat()
-            new_item = VideoItem(new_path, st.st_size, st.st_mtime)
-            thumb = self._cache.rename(item, new_item)
-            if thumb is not None:
-                new_item = new_item.with_thumbnail(thumb)
-            stays = self._stays_in_grid(new_path)
-            if stays:
-                self._db.rename_scan_entry(item.path.as_posix(), new_path.as_posix())
-            else:
-                # Leaving the folder for good: no scan cache may keep
-                # replaying the old path as a ghost tile. (The destination
-                # folder picks the file up on its next real walk.)
-                self._db.remove_scan_entries([item.path.as_posix()])
-            self._note_moved(item.path, new_path)
-            # Re-resolve right before the mutation (the contract: a row is
-            # only valid immediately after ``row_for``).
-            row = self._model.row_for(src)
-            if row is None:
-                continue  # the folder switched under us; file is already moved
-            if stays:
-                self._model.rename_item(row, new_item)
-                if not new_item.thumb_ready:
-                    self._thumbs.request(new_item)
-            else:
-                # The file left the shown folder: the tile goes with it.
-                self._model.remove_items([src])
-                self._grid.clear_hover()
-        if moved:
-            log.info("moved %d video(s) into %s", moved, target)
+            requests.append(MoveRequest(item.path, new_path, item.size))
+            items.append(item)
+        if not requests:
+            if failed:
+                QMessageBox.warning(
+                    self,
+                    config.APP_NAME,
+                    "Could not move:\n" + "\n".join(failed),
+                )
+            return
+
+        # The shared player must not hold a file that is about to move
+        # (Windows refuses the operation while the preview owns the handle).
+        self._player.leave()
+        self._grid.clear_hover()
+        # A queued thumbnail job for the old identity would write a stale
+        # cache row after the move migrates it.
+        self._thumbs.cancel_pending(items)
+
+        signals = MoveSignals(self)
+        dialog = rotate_dialog.JobProgressDialog(self, "Moving videos")
+        signals.progress.connect(dialog.set_progress)
+        signals.finished.connect(self._on_move_finished)
+        job = MoveJob(requests, signals)
+        dialog.cancel_requested.connect(job.cancel)
+        self._move_job = job
+        self._move_dialog = dialog
+        self._move_pre_failed = failed
+        dialog.show()  # application-modal: the rest of the app is locked
+        # Ahead of queued thumbnail jobs sharing the global pool.
+        QThreadPool.globalInstance().start(job, 1)
+        log.info("moving %d video(s) into %s", len(requests), target)
+
+    def _on_move_finished(self, report: MoveReport) -> None:
+        """Reconcile the cache/model after the background move reports."""
+        if self._move_job is None:
+            return
+        if not self._end_move_job():
+            return
+        for old_path, new_path in report.moved:
+            self._apply_moved_file(old_path, new_path)
+        if report.moved:
+            log.info("moved %d video(s)", len(report.moved))
+        if report.cancelled:
+            log.info("move cancelled after %d video(s)", len(report.moved))
+        # A scan that finished mid-move was held back so its pre-move
+        # ``fresh`` list cannot purge the migrated cache rows.
+        pending, self._pending_scan_result = self._pending_scan_result, None
+        if pending is not None:
+            self._on_scan_finished(*pending)
+        failed = self._move_pre_failed + report.failed
+        self._move_pre_failed = []
         if failed:
             QMessageBox.warning(
                 self,
@@ -733,6 +765,58 @@ class MainWindow(QMainWindow):
             )
         self._refresh_search_filter()
         self._update_status()
+
+    def _apply_moved_file(self, old_path: Path, new_path: Path) -> None:
+        """Migrate one moved file's cache/scan rows and its model tile."""
+        if self._closing:
+            return
+        row = self._model.row_for(old_path)
+        if row is None:
+            return  # the folder switched under us; the next scan reconciles it
+        item = self._model.item_at(row)
+        if item is None:
+            return
+        try:
+            st = new_path.stat()
+        except OSError as exc:
+            log.warning("moved file vanished before cache update: %s (%s)",
+                        new_path, exc)
+            return
+        new_item = VideoItem(new_path, st.st_size, st.st_mtime)
+        thumb = self._cache.rename(item, new_item)
+        if thumb is not None:
+            new_item = new_item.with_thumbnail(thumb)
+        stays = self._stays_in_grid(new_path)
+        if stays:
+            self._db.rename_scan_entry(item.path.as_posix(), new_path.as_posix())
+        else:
+            # Leaving the folder for good: no scan cache may keep replaying
+            # the old path as a ghost tile. (The destination folder picks the
+            # file up on its next real walk.)
+            self._db.remove_scan_entries([item.path.as_posix()])
+        self._note_moved(old_path, new_path)
+        # Re-resolve right before the mutation (the contract: a row is only
+        # valid immediately after ``row_for``).
+        row = self._model.row_for(old_path)
+        if row is None:
+            return
+        if stays:
+            self._model.rename_item(row, new_item)
+            if not new_item.thumb_ready:
+                self._thumbs.request(new_item)
+        else:
+            # The file left the shown folder: the tile goes with it.
+            self._model.remove_items([old_path])
+            self._grid.clear_hover()
+
+    def _end_move_job(self) -> bool:
+        """Release the app after a move; False when the window is closing."""
+        self._move_job = None
+        dialog, self._move_dialog = self._move_dialog, None
+        if dialog is not None:
+            dialog.finish()
+            dialog.deleteLater()
+        return not self._closing
 
     def _stays_in_grid(self, new_path: Path) -> bool:
         """Whether a file at *new_path* still belongs to the folder shown.
@@ -799,6 +883,12 @@ class MainWindow(QMainWindow):
 
     def _on_scan_finished(self, result: ScanResult, gen: int) -> None:
         if gen != self._scan_gen or self._closing:
+            return
+        if self._move_job is not None:
+            # The walk predates the move(s): applying its ``fresh`` list now
+            # would purge the cache rows the move is about to migrate. Settle
+            # it once the move has recorded its path hops.
+            self._pending_scan_result = (result, gen)
             return
         for old_key, new_p in self._renamed.items():
             # A scan that walked before the rename writes its scan row when
@@ -1029,7 +1119,7 @@ class MainWindow(QMainWindow):
         self._player.leave()
         self._grid.clear_hover()
         self._thumbs.cancel_pending(items)
-        dialog = rotate_dialog.RotateProgressDialog(self, title)
+        dialog = rotate_dialog.JobProgressDialog(self, title)
         signals.progress.connect(dialog.set_progress)
         dialog.cancel_requested.connect(job.cancel)
         self._encode_job = job
@@ -1363,6 +1453,10 @@ class MainWindow(QMainWindow):
             # Stop ffmpeg; the drain below waits for the job to report back
             # (the original of the file being encoded stays untouched).
             self._encode_job.cancel()
+        if self._move_job is not None:
+            # Stop the copy; the drain below waits for it to remove any
+            # partial destination and leave the source intact.
+            self._move_job.cancel()
         # The window is still on screen while we pump events: make the grid
         # stop answering the pointer so a stray hover cannot restart the
         # player we just stopped, nor a press pair launch an external player.
@@ -1377,9 +1471,15 @@ class MainWindow(QMainWindow):
             self._thumbs.pending_count() > 0
             or self._cache_clear_in_progress
             or self._encode_job is not None
+            or self._move_job is not None
         ) and time.time() < deadline:
             QCoreApplication.processEvents()
             time.sleep(0.02)
+        if self._move_job is not None:
+            # Bounded drain expired: release the modal dialog anyway. The
+            # worker only touches the filesystem, so a late signal into the
+            # closing window is ignored (``_closing``).
+            self._end_move_job()
         # Resolve both independent persistence choices after the drain: no
         # workers are still writing cache rows if the user discards them.
         if folder is not None and choices is not None:

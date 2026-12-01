@@ -107,6 +107,12 @@ def _strip_pos(win: MainWindow, row: int) -> QPointF:
     return QPointF(cell.center().x(), cell.bottom() - 2)
 
 
+def _wait_for_move(win: MainWindow, qapp, timeout: float = 30.0) -> None:
+    """Wait for the background drag-to-move job to finish and its dialog to go."""
+    assert pump(qapp, lambda: win._move_job is None, timeout=timeout)
+    assert win._move_dialog is None
+
+
 class _FakeDrag:
     """Stand-in for QDrag: the offscreen platform has no real drag loop."""
 
@@ -415,6 +421,7 @@ def test_sidebar_drop_is_never_deleted_as_an_external_move(
             [str(vids / "a.mp4")], str(other)
         )
         _press_drag(win.grid, _row_center(win, 0))
+        _wait_for_move(win, qapp)
 
         assert (other / "a.mp4").exists()  # the sidebar move survives
         assert win.model.count() == 1
@@ -730,7 +737,11 @@ def test_sidebar_drop_moves_file_and_drops_tile(qapp, cache_dir, tmp_path):
         assert pump(qapp, lambda: win.model.count() == 2, timeout=30)
 
         win.sidebar.files_dropped.emit([str(vids / "a.mp4")], str(other))
-        qapp.processEvents()
+        # The move starts on a worker, behind a visible progress dialog; the
+        # GUI thread is free to paint it instead of freezing for the copy.
+        assert win._move_job is not None
+        assert win._move_dialog is not None and win._move_dialog.isVisible()
+        _wait_for_move(win, qapp)
 
         assert (other / "a.mp4").exists() and not (vids / "a.mp4").exists()
         assert win.model.count() == 1  # the file left the folder: tile gone
@@ -776,7 +787,7 @@ def test_drop_collision_warns_and_keeps(qapp, cache_dir, tmp_path, monkeypatch):
         win.sidebar.files_dropped.emit(
             [str(vids / "a.mp4"), str(vids / "b.mp4")], str(other)
         )
-        qapp.processEvents()
+        _wait_for_move(win, qapp)
         assert (other / "a.mp4").exists()  # the clear one moved
         assert (vids / "b.mp4").exists()  # the clash stayed put
         assert (other / "b.mp4").read_bytes() == b"taken"  # untouched
@@ -810,7 +821,7 @@ def test_move_into_subfolder_keeps_tile_and_migrates_cache(
         assert pump(qapp, lambda: win._db.load_scan(key) is not None, timeout=30)
 
         win.sidebar.files_dropped.emit([str(vids / "a.mp4")], str(sub))
-        qapp.processEvents()
+        _wait_for_move(win, qapp)
 
         new_path = sub / "a.mp4"
         assert new_path.exists() and not (vids / "a.mp4").exists()
@@ -848,8 +859,60 @@ def test_move_out_clears_scan_cache_entry(qapp, cache_dir, tmp_path):
         assert pump(qapp, lambda: win._db.load_scan(key) is not None, timeout=30)
 
         win.sidebar.files_dropped.emit([str(vids / "a.mp4")], str(other))
-        qapp.processEvents()
+        _wait_for_move(win, qapp)
 
+        entries = win._db.load_scan(key)
+        assert [Path(e["path"]).name for e in entries] == ["b.mp4"]
+    finally:
+        win.close()
+
+
+def test_scan_finished_during_move_is_held_until_cache_migration(
+    qapp, cache_dir, tmp_path
+):
+    # A scan's fresh list is captured before the move. If it lands while the
+    # background move is still running, applying it immediately would purge
+    # the cache rows the move is about to migrate. The window holds it back
+    # and settles it after the move recorded its old -> new path hops.
+    root = tmp_path / "root"
+    vids = root / "vids"
+    other = root / "other"
+    vids.mkdir(parents=True)
+    other.mkdir()
+    a = vids / "a.mp4"
+    b = vids / "b.mp4"
+    a.write_bytes(b"x" * 64)
+    b.write_bytes(b"y" * 64)
+    win = MainWindow()
+    win.show()
+    try:
+        win._open_folder(vids)
+        assert pump(qapp, lambda: win.model.count() == 2, timeout=30)
+        key = win._db.scan_key(vids, False)
+        assert pump(qapp, lambda: win._db.load_scan(key) is not None, timeout=30)
+
+        sa, sb = a.stat(), b.stat()
+        win.sidebar.files_dropped.emit([str(a)], str(other))
+        assert win._move_job is not None
+        from video_previewer.workers.scanner import ScanResult
+
+        win._on_scan_finished(
+            ScanResult(
+                folder=vids,
+                recursive=False,
+                fresh={
+                    a.as_posix(): (sa.st_size, sa.st_mtime),
+                    b.as_posix(): (sb.st_size, sb.st_mtime),
+                },
+            ),
+            win._scan_gen,
+        )
+        assert win._pending_scan_result is not None  # held back, not applied
+
+        _wait_for_move(win, qapp)
+        assert win._pending_scan_result is None
+        assert win.model.count() == 1
+        assert win.model.item_at(0).filename == "b.mp4"
         entries = win._db.load_scan(key)
         assert [Path(e["path"]).name for e in entries] == ["b.mp4"]
     finally:
@@ -910,6 +973,7 @@ def test_sidebar_drop_during_drag_is_not_reconciled(qapp, cache_dir, tmp_path,
 
         fake.on_exec = drop
         _press_drag(win.grid, _row_center(win, 0))
+        _wait_for_move(win, qapp)
 
         assert (other / "a.mp4").exists()
         assert win.model.count() == 1  # moved out: exactly one removal

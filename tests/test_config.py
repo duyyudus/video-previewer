@@ -84,6 +84,39 @@ def test_cache_dir_environment_override_remains_highest_priority(
     assert config.app_cache_dir() == override
 
 
+def test_cache_dir_writable_probe(tmp_path):
+    assert config._cache_dir_is_writable(tmp_path) is True
+
+
+def test_cache_dir_writable_probe_fails_soft(tmp_path, monkeypatch):
+    def failing_tempfile(*args, **kwargs):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(config.tempfile, "NamedTemporaryFile", failing_tempfile)
+    assert config._cache_dir_is_writable(tmp_path) is False
+
+
+def test_unwritable_cache_dir_falls_back_to_temp(
+    tmp_path, monkeypatch, caplog
+):
+    # A sandboxed/read-only run cannot write the normal per-user cache dir.
+    # Thumbnails still need a writable place, so use the temporary directory
+    # for the session instead of silently producing no thumbnails.
+    primary = tmp_path / "read-only-cache"
+    temp_root = tmp_path / "temp"
+    monkeypatch.setenv("VIDEO_PREVIEWER_CACHE_DIR", str(primary))
+    monkeypatch.setattr(config.tempfile, "gettempdir", lambda: str(temp_root))
+    monkeypatch.setattr(
+        config, "_cache_dir_is_writable", lambda path: path != primary
+    )
+
+    fallback = temp_root / config.ORG_NAME
+    assert config.app_cache_dir() == fallback
+    assert config.thumbnail_dir() == fallback / "thumbnails"
+    assert config.database_path() == fallback / "metadata.sqlite"
+    assert any("not writable" in r.message for r in caplog.records)
+
+
 def test_invalid_values_fall_back_to_defaults(tmp_path, monkeypatch, caplog):
     _load(
         tmp_path,

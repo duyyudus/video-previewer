@@ -8,6 +8,10 @@ additionally clamped to their valid range: an out-of-range value (e.g.
 ``thumb_concurrency: 0``, which would starve the thumbnail queue) is logged
 and pinned to the nearest bound instead of being used as-is. A null
 ``thumb_concurrency`` automatically uses the machine's logical CPU count.
+
+If the configured cache directory is not writable, ``app_cache_dir()`` falls
+back to a per-session temporary directory so thumbnails still work (they just
+do not persist across launches).
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import tempfile
 from pathlib import Path
 from shutil import which
 from typing import Any
@@ -109,6 +114,9 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _SETTINGS_FILE = _PROJECT_ROOT / "settings.yml"
 
 _settings_data: dict[str, Any] = {}
+# Resolved cache dirs (configured path -> usable path). A probe per lookup
+# would create/remove a file on every call; the cache path rarely changes.
+_CACHE_DIR_RESOLVED: dict[str, Path] = {}
 
 # Tunables, bound from settings.yml by load_settings() (called at import).
 SUPPORTED_EXTENSIONS: frozenset[str]
@@ -318,6 +326,7 @@ def load_settings() -> None:
 
     _settings_data.clear()
     _settings_data.update(_read_settings_file())
+    _CACHE_DIR_RESOLVED.clear()
 
     SUPPORTED_EXTENSIONS = _extensions()
     CACHE_DIR = _cache_dir()
@@ -378,12 +387,8 @@ def ffprobe_path() -> str | None:
     return override or which("ffprobe")
 
 
-def app_cache_dir() -> Path:
-    """Per-user cache directory for thumbnails + metadata.
-
-    ``cache_dir`` in settings.yml selects a custom location. The environment
-    override remains higher priority for isolated tests and compatibility.
-    """
+def _configured_app_cache_dir() -> Path:
+    """The cache path selected by env/settings/platform defaults."""
     override = os.environ.get("VIDEO_PREVIEWER_CACHE_DIR")
     if override:
         return Path(os.path.expandvars(override)).expanduser()
@@ -396,6 +401,56 @@ def app_cache_dir() -> Path:
         return Path.home() / "Library" / "Caches" / ORG_NAME
     base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
     return Path(base) / ORG_NAME
+
+
+def _cache_dir_is_writable(path: Path) -> bool:
+    """True when *path* can hold the cache (create, write, and remove a file)."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            dir=path, prefix=".write-probe-", delete=True
+        ):
+            pass
+        return True
+    except OSError:
+        return False
+
+
+def app_cache_dir() -> Path:
+    """Per-user cache directory for thumbnails + metadata.
+
+    ``cache_dir`` in settings.yml selects a custom location. The environment
+    override remains higher priority for isolated tests and compatibility.
+    If that directory cannot be written (e.g. a sandboxed or read-only run),
+    fall back to the per-user temporary directory for this session so the app
+    still gets thumbnails; the warning says they will not persist.
+    """
+    configured = _configured_app_cache_dir()
+    key = str(configured)
+    cached = _CACHE_DIR_RESOLVED.get(key)
+    if cached is not None:
+        return cached
+    if _cache_dir_is_writable(configured):
+        _CACHE_DIR_RESOLVED[key] = configured
+        return configured
+    fallback = Path(tempfile.gettempdir()) / ORG_NAME
+    if _cache_dir_is_writable(fallback):
+        log.warning(
+            "cache directory %s is not writable; using %s for this session "
+            "(thumbnails will not persist)",
+            configured,
+            fallback,
+        )
+        _CACHE_DIR_RESOLVED[key] = fallback
+        return fallback
+    log.warning(
+        "cache directory %s is not writable and the temporary fallback %s is "
+        "unusable; thumbnails and metadata will be unavailable",
+        configured,
+        fallback,
+    )
+    _CACHE_DIR_RESOLVED[key] = configured
+    return configured
 
 
 def thumbnail_dir() -> Path:

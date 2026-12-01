@@ -50,12 +50,13 @@ src/video_previewer/
 ├── open_external.py   # open a video with the OS-default player (fail soft)
 ├── ui/
 │   ├── main_window.py # MainWindow: folder selection, state, exit dialog;
-│   │                  #   also owns the drag-to-move action (move files +
-│   │                  #   migrate cache + patch scan cache + update rows)
+│   │                  #   also owns the drag-to-move action (starts the
+│   │                  #   background MoveJob behind a progress dialog, then
+│   │                  #   migrates cache + patches scan cache + updates rows)
 │   ├── video_grid.py  # VideoGrid (QListView) + responsive column layout;
 │   │                  #   click/Ctrl/Shift/rubber-band selection, F2 rename,
 │   │                  #   right-click context menu (Rotate, Change ratio,
-│                  #   Convert to MP4, Extract frames);
+│   │                  #   Convert to MP4, Extract frames);
 │   │                  #   drags the selection out as file URLs — a press on
 │   │                  #   the timeline strip (scrub) or on empty space
 │   │                  #   (rubber band) never becomes a drag
@@ -65,7 +66,8 @@ src/video_previewer/
 │   ├── rename_dialog.py   # F2 rename: edit the stem, extension fixed
 │   ├── rotate_dialog.py   # rotate + ratio + convert: overwrite-or-backup prompts,
 │   │                  #   extract-frames format + sampling prompt +
-│   │                  #   app-modal progress dialog (closing it cancels)
+│   │                  #   app-modal progress dialog for encode/move jobs
+│   │                  #   (closing it cancels)
 │   ├── folder_sidebar.py  # folder tree sidebar (QTreeView + QFileSystemModel);
 │   │                  #   double-click loads a folder, single click never does;
 │   │                  #   accepts Move drops of file URLs onto a folder row,
@@ -121,6 +123,9 @@ src/video_previewer/
     ├── aspect_worker.py     # AspectJob(EncodeJob): change ratio
     ├── convert_worker.py    # ConvertJob(EncodeJob): convert to MP4
     ├── frames_worker.py     # FramesJob(EncodeJob): extract frames
+    ├── move_worker.py       # MoveJob: sequential, cancellable file moves
+    │                        #   with per-file + byte progress (cross-volume
+    │                        #   copies report chunk progress)
     └── thumbnail_worker.py  # ThumbnailQueue: bounded, deduplicated
                              #   QThreadPool jobs (THUMB_CONCURRENCY)
 
@@ -186,6 +191,10 @@ scripts/render_check.py
 - Path handling: `normalize_path()` (case-insensitive on Windows) and
   `as_posix()` forms are what get stored in SQLite; `video_id()` derivation
   must stay stable or the cache silently invalidates.
+- Cache path: `config.app_cache_dir()` probes writability. If the configured
+  directory cannot hold a probe file (read-only volume, sandboxed run), it
+  falls back to `<temp>/video-previewer` for the session and logs a warning;
+  thumbnails still work but do not persist across launches.
 - Platform notes: the exit prompt (`exit_dialog.ask_keep_on_exit`) guards
   `closeEvent`; the last folder + recursive toggle persist via `QSettings`,
   as do the window geometry, the sidebar toggle, its split width, the Quick

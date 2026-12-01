@@ -1,5 +1,5 @@
-"""Dialogs for the rotate, change-ratio, convert, and extract-frames
-actions: overwrite / format + sampling prompts + modal progress."""
+"""Dialogs for the rotate, change-ratio, convert, extract-frames, and
+drag-to-move actions: overwrite / format + sampling prompts + modal progress."""
 
 from __future__ import annotations
 
@@ -229,8 +229,8 @@ def _ask_yes_no_cancel(box: QMessageBox, filenames: Sequence[str]) -> bool | Non
     return None
 
 
-class RotateProgressDialog(QDialog):
-    """Application-modal progress while videos are rotated, reshaped, or converted.
+class JobProgressDialog(QDialog):
+    """Application-modal progress for video encode and move jobs.
 
     The whole app is locked until the job reports back. Cancel, Esc, or
     closing the window only *request* cancellation: the dialog stays up
@@ -241,7 +241,7 @@ class RotateProgressDialog(QDialog):
     cancel_requested = Signal()
 
     def __init__(
-        self, parent: QWidget | None = None, title: str = "Rotating videos"
+        self, parent: QWidget | None = None, title: str = "Working…"
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
