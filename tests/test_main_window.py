@@ -167,16 +167,16 @@ def test_empty_space_double_click_opens_folder_picker(qapp, cache_dir, tmp_path,
 
 def test_sort_menu_orders_the_grid(qapp, cache_dir, tmp_path):
     # The toolbar Sort menu reorders the existing rows in place: name vs.
-    # date modified, ascending vs. descending, one click each.
+    # date modified, file size, ascending vs. descending, one click each.
     folder = tmp_path / "vids"
     folder.mkdir()
-    for name, mtime in (
-        ("b.mp4", 1_600_000_300.0),
-        ("a10.mp4", 1_600_000_100.0),
-        ("a2.mp4", 1_600_000_200.0),
+    for name, mtime, size in (
+        ("b.mp4", 1_600_000_300.0, 200),
+        ("a10.mp4", 1_600_000_100.0, 500),
+        ("a2.mp4", 1_600_000_200.0, 50),
     ):
         path = folder / name
-        path.write_bytes(b"x" * 64)
+        path.write_bytes(b"x" * size)
         os.utime(path, (mtime, mtime))
 
     win = MainWindow()
@@ -201,22 +201,35 @@ def test_sort_menu_orders_the_grid(qapp, cache_dir, tmp_path):
         # the choice is persisted for the next run
         assert win._settings.value(config.SETTING_SORT_KEY) == "modified"
         assert win._settings.value(config.SETTING_SORT_ORDER) == "desc"
+
+        win._sort_actions[SortKey.SIZE].trigger()
+        assert names() == ["a10.mp4", "b.mp4", "a2.mp4"]  # largest first
+        assert win._sort_actions[SortKey.SIZE].isChecked()
+        assert not win._sort_actions[SortKey.MODIFIED].isChecked()
+        assert win._sort_btn.text() == "Sort: File size \u25bc"
+        assert win._settings.value(config.SETTING_SORT_KEY) == "size"
+        assert win._settings.value(config.SETTING_SORT_ORDER) == "desc"
+
+        win._sort_actions[SortOrder.ASC].trigger()
+        assert names() == ["a2.mp4", "b.mp4", "a10.mp4"]  # smallest first
+        assert win._sort_btn.text() == "Sort: File size \u25b2"
+        assert win._settings.value(config.SETTING_SORT_ORDER) == "asc"
     finally:
         win.close()
 
 
 def test_sort_choice_persists_across_instances(qapp, cache_dir, file_settings):
     win = MainWindow()
-    win._sort_actions[SortKey.MODIFIED].trigger()
+    win._sort_actions[SortKey.SIZE].trigger()
     win.close()
     win.deleteLater()
 
     win2 = MainWindow()
     try:
-        assert win2.model.sort_key is SortKey.MODIFIED
+        assert win2.model.sort_key is SortKey.SIZE
         assert win2.model.sort_order is SortOrder.ASC
-        assert win2._sort_actions[SortKey.MODIFIED].isChecked()
-        assert win2._sort_btn.text() == "Sort: Date modified \u25b2"
+        assert win2._sort_actions[SortKey.SIZE].isChecked()
+        assert win2._sort_btn.text() == "Sort: File size \u25b2"
     finally:
         win2.close()
 
@@ -224,7 +237,7 @@ def test_sort_choice_persists_across_instances(qapp, cache_dir, file_settings):
 def test_corrupt_sort_setting_falls_back_to_default(qapp, cache_dir, file_settings):
     # Fail soft (rule 8): junk in the settings file must not break startup.
     s = QSettings(str(file_settings), QSettings.Format.IniFormat)
-    s.setValue(config.SETTING_SORT_KEY, "size")
+    s.setValue(config.SETTING_SORT_KEY, "bogus")
     s.setValue(config.SETTING_SORT_ORDER, "sideways")
     s.sync()
 

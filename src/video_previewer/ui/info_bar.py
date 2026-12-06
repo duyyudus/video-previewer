@@ -42,9 +42,11 @@ class InfoBar(QWidget):
         self._timer.setInterval(0)
         self._timer.timeout.connect(self.refresh)
         grid.selectionModel().selectionChanged.connect(self._schedule)
-        # A rotate/convert rewrites sizes; removals may not emit
+        # A rotate/convert rewrites sizes (possibly moving the row via
+        # layoutChanged under a size sort); removals may not emit
         # selectionChanged for the rows they drop.
         model.dataChanged.connect(self._schedule)
+        model.layoutChanged.connect(self._schedule)
         model.rowsRemoved.connect(self._schedule)
         model.modelReset.connect(self._schedule)
         self.refresh()

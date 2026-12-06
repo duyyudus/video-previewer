@@ -19,8 +19,8 @@ def model(qapp):
     m.deleteLater()
 
 
-def _item(name: str, mtime: float = 1000.0) -> VideoItem:
-    return VideoItem(Path("/v") / name, 100, mtime)
+def _item(name: str, mtime: float = 1000.0, size: int = 100) -> VideoItem:
+    return VideoItem(Path("/v") / name, size, mtime)
 
 
 def _names(model: VideoModel) -> list[str]:
@@ -51,6 +51,20 @@ def test_sort_by_modified_both_directions(model):
     assert _names(model) == ["new.mp4", "mid.mp4", "old.mp4"]
 
 
+def test_sort_by_size_both_directions(model):
+    model.add_items(
+        [
+            _item("mid.mp4", size=2000),
+            _item("big.mp4", size=50_000),
+            _item("small.mp4", size=500),
+        ]
+    )
+    model.set_sort(SortKey.SIZE, SortOrder.ASC)
+    assert _names(model) == ["small.mp4", "mid.mp4", "big.mp4"]
+    model.set_sort(SortKey.SIZE, SortOrder.DESC)
+    assert _names(model) == ["big.mp4", "mid.mp4", "small.mp4"]
+
+
 def test_sort_by_name_descending(model):
     model.add_items([_item("a.mp4"), _item("c.mp4"), _item("b.mp4")])
     model.set_sort(SortKey.NAME, SortOrder.DESC)
@@ -63,11 +77,14 @@ def test_set_sort_accepts_persisted_strings(model):
     model.set_sort("modified", "desc")
     assert model.sort_key is SortKey.MODIFIED
     assert model.sort_order is SortOrder.DESC
+    model.set_sort("size", "asc")
+    assert model.sort_key is SortKey.SIZE
+    assert model.sort_order is SortOrder.ASC
 
 
 def test_set_sort_rejects_unknown_values(model):
     with pytest.raises(ValueError):
-        model.set_sort("size", "asc")
+        model.set_sort("duration", "asc")
 
 
 def test_same_name_tie_broken_by_path(model):
@@ -76,6 +93,14 @@ def test_same_name_tie_broken_by_path(model):
         Path("/a/x.mp4"),
         Path("/z/x.mp4"),
     ]
+
+
+def test_same_size_tie_broken_by_path(model):
+    model.set_sort(SortKey.SIZE, SortOrder.ASC)
+    model.add_items([_item("b.mp4", size=500), _item("a.mp4", size=500)])
+    assert _names(model) == ["a.mp4", "b.mp4"]
+    model.set_sort(SortKey.SIZE, SortOrder.DESC)
+    assert _names(model) == ["b.mp4", "a.mp4"]
 
 
 def test_row_lookup_and_update_survive_a_resort(model):
@@ -124,6 +149,27 @@ def test_metadata_update_moves_the_row_when_the_key_changes(model):
     model.update_item(0, VideoItem(Path("/v/a.mp4"), 100, 900.0))
     assert _names(model) == ["b.mp4", "a.mp4"]
     assert model.row_for(Path("/v/a.mp4")) == 1
+
+
+def test_metadata_update_moves_the_row_when_size_changes(model):
+    model.set_sort(SortKey.SIZE, SortOrder.ASC)
+    model.add_items([_item("a.mp4", size=100), _item("b.mp4", size=500)])
+    assert _names(model) == ["a.mp4", "b.mp4"]
+    # e.g. a re-encode or rescan grew the file on disk
+    model.update_item(0, _item("a.mp4", size=900))
+    assert _names(model) == ["b.mp4", "a.mp4"]
+    assert model.row_for(Path("/v/a.mp4")) == 1
+
+
+def test_metadata_update_keeps_the_row_when_size_is_unchanged(model):
+    layouts: list[bool] = []
+    model.layoutChanged.connect(lambda: layouts.append(True))
+    model.set_sort(SortKey.SIZE, SortOrder.DESC)
+    model.add_items([_item("a.mp4", size=100), _item("b.mp4", size=500)])
+    layouts.clear()
+    model.update_item(0, model.item_at(0).with_thumbnail(Path("/t.jpg")))
+    assert layouts == []
+    assert _names(model) == ["b.mp4", "a.mp4"]
 
 
 def test_metadata_update_keeps_the_row_when_the_key_is_unchanged(model):

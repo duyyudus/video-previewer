@@ -60,7 +60,8 @@ Then click **Open Folder…** and pick a folder with videos.
   `settings.yml`).
 * The **Subfolders** checkbox toggles recursive scanning (remembered).
 * The **Sort** button orders the grid by **Name** (number-aware, so `ep2`
-  comes before `ep10`) or **Date modified**, **Ascending** or **Descending**.
+  comes before `ep10`), **Date modified**, or **File size**, **Ascending** or
+  **Descending**.
   Rows are reordered in place, so the scroll position survives the change and
   the hover preview simply stops; the choice is remembered. While a folder is
   still being scanned the grid fills in arrival order and settles into the

@@ -272,10 +272,12 @@ class VideoModel(QAbstractListModel):
         previous = self._items[row]
         self._items[row] = item
         # Late metadata never moves a row; only a sort key that actually
-        # changed does, i.e. a re-scanned file's mtime under a date sort (the
-        # name sort keys off the path, which cannot change in place).
+        # changed does, i.e. a re-scanned or re-encoded file's mtime or size
+        # under the matching sort (the name sort keys off the path, which
+        # cannot change in place).
         moved = (
-            self._sort_key is SortKey.MODIFIED and previous.modified != item.modified
+            (self._sort_key is SortKey.MODIFIED and previous.modified != item.modified)
+            or (self._sort_key is SortKey.SIZE and previous.size != item.size)
         )
         if moved:
             self._keys[row] = self._key_of(item)

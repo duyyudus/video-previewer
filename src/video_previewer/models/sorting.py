@@ -1,4 +1,4 @@
-"""Sort options + sort keys for the grid (name / date modified, both ways).
+"""Sort options + sort keys for the grid (name / date modified / file size, both ways).
 
 One definition shared by the model (which keeps its rows ordered) and the
 toolbar menu (which offers the choices), so the labels, the persisted
@@ -20,6 +20,7 @@ class SortKey(StrEnum):
 
     NAME = "name"
     MODIFIED = "modified"
+    SIZE = "size"
 
     @property
     def label(self) -> str:
@@ -44,7 +45,11 @@ class SortOrder(StrEnum):
         return "\u25b2" if self is SortOrder.ASC else "\u25bc"
 
 
-_KEY_LABELS = {SortKey.NAME: "Name", SortKey.MODIFIED: "Date modified"}
+_KEY_LABELS = {
+    SortKey.NAME: "Name",
+    SortKey.MODIFIED: "Date modified",
+    SortKey.SIZE: "File size",
+}
 
 
 def natural_key(name: str) -> tuple:
@@ -89,11 +94,15 @@ def item_sort_key(item: VideoItem, key: SortKey, order: SortOrder) -> SortValue:
     """Total-order sort value for *item*.
 
     The normalized path is always the tie-breaker: two files with the same
-    name in different folders (or the same modification time) still get a
-    stable, deterministic order instead of relying on arrival sequence.
+    name in different folders (or the same modification time or file size)
+    still get a stable, deterministic order instead of relying on arrival
+    sequence.
     """
-    primary: object = (
-        natural_key(item.filename) if key is SortKey.NAME else item.modified
-    )
+    if key is SortKey.NAME:
+        primary: object = natural_key(item.filename)
+    elif key is SortKey.MODIFIED:
+        primary = item.modified
+    else:
+        primary = item.size
     full = (primary, normalize_path(item.path))
     return full if order is SortOrder.ASC else _Descending(full)

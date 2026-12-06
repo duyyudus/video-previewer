@@ -239,7 +239,9 @@ class MainWindow(QMainWindow):
         self._search_pattern = ""
         self._sort_btn = QPushButton(self)
         self._sort_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._sort_btn.setToolTip("Sort the thumbnails by name or modification date")
+        self._sort_btn.setToolTip(
+            "Sort the thumbnails by name, modification date, or file size"
+        )
         self._sort_actions: dict[SortKey | SortOrder, QAction] = {}
         self._sort_btn.setMenu(self._build_sort_menu())
         self._status_label = QLabel("", self)

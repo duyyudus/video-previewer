@@ -81,8 +81,9 @@ src/video_previewer/
 │   └── exit_dialog.py # keep/discard prompt on close
 ├── models/
 │   ├── video_item.py  # VideoItem dataclass; video_id() = sha1(path|size|mtime)
-│   ├── sorting.py     # SortKey/SortOrder (name, date modified; asc/desc) +
-│   │                  #   the sort-key derivation shared by model and menu
+│   ├── sorting.py     # SortKey/SortOrder (name, date modified, file size;
+│   │                  #   asc/desc) + the sort-key derivation shared by
+│   │                  #   model and menu
 │   └── video_model.py # QAbstractListModel (keeps its rows in sort order;
 │                      #   reorders with layoutChanged + remapped persistent
 │                      #   indices so the view keeps its scroll position; a
