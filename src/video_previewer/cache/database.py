@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS videos (
     vcodec      TEXT,
     thumbnail   TEXT NOT NULL,
     failed      INTEGER NOT NULL DEFAULT 0,
+    aspect      REAL,
     created     REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_videos_path ON videos (path);
@@ -63,6 +64,14 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE videos ADD COLUMN failed INTEGER NOT NULL DEFAULT 0"
         )
+    if "aspect" not in columns:
+        # NULL = shape not verified yet; the thumbnail job settles it.
+        conn.execute("ALTER TABLE videos ADD COLUMN aspect REAL")
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 1:
+        # Shapes recorded before version 1 may have been measured on JPEGs
+        # that ignored non-square pixels: have them verified once more.
+        conn.execute("UPDATE videos SET aspect = NULL")
+        conn.execute("PRAGMA user_version = 1")
 
 
 @dataclass(slots=True)
@@ -79,6 +88,8 @@ class VideoRow:
     # True when ffmpeg itself refused this exact file (size|mtime): the
     # thumbnail job short-circuits instead of re-burning ffmpeg every launch.
     failed: bool = False
+    # Displayed shape (width / height) of the thumbnail; None = not measured.
+    aspect: float | None = None
 
 
 class Database:
@@ -152,14 +163,16 @@ class Database:
         height: int | None = None,
         vcodec: str | None = None,
         failed: bool = False,
+        aspect: float | None = None,
     ) -> None:
         self._guard()
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO videos (vid, path, size, mtime, duration_ms, width,
-                                    height, vcodec, thumbnail, failed, created)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    height, vcodec, thumbnail, failed, aspect,
+                                    created)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(vid) DO UPDATE SET
                     path = excluded.path,
                     size = excluded.size,
@@ -169,10 +182,11 @@ class Database:
                     height = excluded.height,
                     vcodec = excluded.vcodec,
                     thumbnail = excluded.thumbnail,
-                    failed = excluded.failed
+                    failed = excluded.failed,
+                    aspect = excluded.aspect
                 """,
                 (vid, path, size, mtime, duration_ms, width, height, vcodec,
-                 thumbnail, int(failed), time.time()),
+                 thumbnail, int(failed), aspect, time.time()),
             )
             self._conn.commit()
 
@@ -255,6 +269,7 @@ class Database:
             vcodec=row["vcodec"],
             thumbnail=row["thumbnail"],
             failed=bool(row["failed"]),
+            aspect=row["aspect"],
         )
 
     # -- scan cache ----------------------------------------------------------

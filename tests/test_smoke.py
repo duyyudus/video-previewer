@@ -104,13 +104,14 @@ def test_grid_virtualization_and_layout(qapp, cache_dir, video_folder):
         qapp.processEvents()
 
         grid = win.grid
-        assert grid.gridSize().width() > 100
-        assert grid.gridSize().height() > 100
+        tile = grid.visualRect(win.model.index(0))
+        assert tile.width() > 100
+        assert tile.height() > 100
 
         # Widening the window keeps the cell size sane (responsive columns).
         grid.resize(QSize(1600, 900))
         qapp.processEvents()
-        w = grid.gridSize().width()
+        w = grid.visualRect(win.model.index(0)).width()
         assert 100 <= w <= 500
     finally:
         win.close()

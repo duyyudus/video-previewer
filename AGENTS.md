@@ -53,7 +53,8 @@ src/video_previewer/
 │   │                  #   also owns the drag-to-move action (starts the
 │   │                  #   background MoveJob behind a progress dialog, then
 │   │                  #   migrates cache + patches scan cache + updates rows)
-│   ├── video_grid.py  # VideoGrid (QListView) + responsive column layout;
+│   ├── video_grid.py  # VideoGrid (QListView) + responsive flow layout
+│   │                  #   (one tile height, width per video shape);
 │   │                  #   click/Ctrl/Shift/rubber-band selection, F2 rename,
 │   │                  #   right-click context menu (Rotate, Change ratio,
 │   │                  #   Convert to MP4, Extract frames);
@@ -181,6 +182,15 @@ scripts/render_check.py
   `update_item()`. Scan batches run with the reorder deferred
   (`set_layout_deferred`) and settle once when the scan finishes — resorting
   per batch is quadratic in the file count.
+- **Tile widths follow the video's shape.** All tiles share one height (that of
+  a `cell_width` x `cell_aspect` tile fitted to the viewport); the width is
+  `VideoItem.display_aspect` times it, clamped to `min_tile_aspect` /
+  `max_tile_aspect`. The shape is measured on the thumbnail JPEG in the worker
+  (`videos.aspect`), because ffprobe's width/height ignore rotation metadata
+  and non-square pixels. Rows cached without it (NULL) are settled once by the
+  thumbnail queue: measured on the JPEG, or re-extracted when the video has
+  non-square pixels (old JPEGs ignored those). Late shapes emit `VideoModel.aspect_changed`;
+  the grid coalesces the resulting reflows and keeps its scroll anchor.
 - Concurrency: Qt-native only (`QThreadPool`, `QRunnable`, signals/slots).
   Do **not** introduce asyncio.
 - The shared SQLite connection is created with `check_same_thread=False` and

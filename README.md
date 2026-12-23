@@ -11,7 +11,9 @@ personal use — simple, fast, and low on resources.
 
 * **Grid** — `QListView` + custom `QAbstractListModel` + custom delegate
   (model/view virtualization; only visible tiles are painted, so folders with
-  thousands of videos stay responsive). Rows are kept in sort order by the
+  thousands of videos stay responsive). All tiles share one height; each
+  tile's width follows its video's shape, so portrait clips are narrow and
+  widescreen ones wide. Rows are kept in sort order by the
   model itself, so every consumer (hover, double-click, thumbnails) sees the
   same order the user does.
 * **Folder navigation** — a toggleable sidebar (`QTreeView` over a

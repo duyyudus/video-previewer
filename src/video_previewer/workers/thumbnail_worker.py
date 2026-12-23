@@ -49,56 +49,69 @@ class _ThumbJob(QRunnable):
             # 1) Cache hit: metadata + thumbnail already on disk. Checked
             # before the failure marker — a usable JPEG always beats it.
             row = self._db.get_video(vid)
+            probe = None
+            cached: VideoItem | None = None  # usable, but badly shaped, JPEG
             if row is not None:
                 if row.thumbnail and Path(row.thumbnail) == thumb_path and thumb_path.exists():
+                    aspect = row.aspect
+                    if aspect is None:
+                        # Cached before shapes were recorded: measure the
+                        # JPEG once and remember it. Those JPEGs ignored
+                        # non-square pixels, so anamorphic videos need a new
+                        # one. A failed probe (drive offline) records
+                        # nothing and is retried on the next launch.
+                        aspect = thumbnailer.thumbnail_aspect(thumb_path)
+                        probe = metadata.probe_video(item.path)
+                        if probe is not None and aspect is not None and (
+                            probe.square_pixels
+                        ) and not self._store(
+                            thumb_path, row.duration_ms, row.width,
+                            row.height, row.vcodec, aspect,
+                        ):
+                            return
                     updated = item.with_metadata(
                         row.duration_ms, row.width, row.height, row.vcodec
-                    ).with_thumbnail(thumb_path)
-                    self._signals.ready.emit(updated)
-                    return
-                if row.failed:
+                    ).with_thumbnail(thumb_path, aspect)
+                    if probe is None or probe.square_pixels:
+                        self._signals.ready.emit(updated)
+                        return
+                    cached = updated
+                elif row.failed:
                     # Negative cache: this exact file (same vid) was already
                     # refused by ffmpeg. Don't re-probe, never re-burn ffmpeg.
                     self._signals.failed.emit(str(item.path))
                     return
 
             # 2) Probe + extract.
-            probe = metadata.probe_video(item.path)
+            if probe is None:
+                probe = metadata.probe_video(item.path)
             outcome = thumbnailer.extract_thumbnail(
                 item.path, thumb_path, probe.duration_ms if probe else None
             )
             if outcome is ExtractOutcome.OK:
-                try:
-                    self._cache.store(
-                        item,
-                        thumb_path,
-                        probe.duration_ms if probe else None,
-                        probe.width if probe else None,
-                        probe.height if probe else None,
-                        probe.vcodec if probe else None,
-                    )
-                    if not item.path.exists():
-                        # The file was deleted/renamed after ffmpeg produced
-                        # the JPEG but before this job could publish it. The
-                        # window may already have cleaned the old identity;
-                        # retire this late write so it cannot strand a cache
-                        # row or thumbnail after a folder switch/close.
-                        self._cache.remove_items([item])
-                        self._signals.failed.emit(str(item.path))
-                        return
-                except sqlite3.ProgrammingError:
-                    # App is shutting down (DB closed). The thumbnail file
-                    # itself was written; the DB row is re-created on the next
-                    # request.
-                    pass
+                aspect = thumbnailer.thumbnail_aspect(thumb_path)
+                if not self._store(
+                    thumb_path,
+                    probe.duration_ms if probe else None,
+                    probe.width if probe else None,
+                    probe.height if probe else None,
+                    probe.vcodec if probe else None,
+                    aspect,
+                ):
+                    return
                 updated = (
                     item.with_metadata(
                         probe.duration_ms, probe.width, probe.height, probe.vcodec
                     )
                     if probe
                     else item
-                ).with_thumbnail(thumb_path)
+                ).with_thumbnail(thumb_path, aspect)
                 self._signals.ready.emit(updated)
+                return
+
+            if cached is not None:
+                # The replacement failed: the old thumbnail beats none.
+                self._signals.ready.emit(cached)
                 return
 
             if outcome is ExtractOutcome.FAILED and item.path.exists():
@@ -127,6 +140,35 @@ class _ThumbJob(QRunnable):
             # job dies early (otherwise _inflight leaks and shutdown stalls).
             self._signals.job_done.emit(vid)
 
+    def _store(
+        self,
+        thumb_path: Path,
+        duration_ms: int | None,
+        width: int | None,
+        height: int | None,
+        vcodec: str | None,
+        aspect: float | None,
+    ) -> bool:
+        """Persist the result; False when the video is gone (already reported)."""
+        item = self._item
+        try:
+            self._cache.store(
+                item, thumb_path, duration_ms, width, height, vcodec, aspect
+            )
+            if not item.path.exists():
+                # The file was deleted/renamed before this job could publish
+                # its thumbnail. The window may already have cleaned the old
+                # identity; retire this late write so it cannot strand a cache
+                # row or thumbnail after a folder switch/close.
+                self._cache.remove_items([item])
+                self._signals.failed.emit(str(item.path))
+                return False
+        except sqlite3.ProgrammingError:
+            # App is shutting down (DB closed). The thumbnail file itself was
+            # written; the DB row is re-created on the next request.
+            pass
+        return True
+
 
 class ThumbnailQueue(QObject):
     """Keeps at most ``THUMB_CONCURRENCY`` ffmpeg jobs in flight (FIFO)."""
@@ -151,7 +193,9 @@ class ThumbnailQueue(QObject):
     # -- public API (main thread) --------------------------------------------
 
     def request(self, item: VideoItem) -> None:
-        if item.thumb_ready or self._paused:
+        if self._paused or (item.thumb_ready and item.aspect is not None):
+            # A ready thumbnail without a recorded shape still goes through:
+            # the job measures the cached JPEG (see _ThumbJob).
             return
         if not self._cache.usable:
             # Unwritable cache dir: every job would probe the file and then

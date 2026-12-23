@@ -787,7 +787,7 @@ class MainWindow(QMainWindow):
         new_item = VideoItem(new_path, st.st_size, st.st_mtime)
         thumb = self._cache.rename(item, new_item)
         if thumb is not None:
-            new_item = new_item.with_thumbnail(thumb)
+            new_item = new_item.with_thumbnail(thumb, item.aspect)
         stays = self._stays_in_grid(new_path)
         if stays:
             self._db.rename_scan_entry(item.path.as_posix(), new_path.as_posix())
@@ -992,6 +992,7 @@ class MainWindow(QMainWindow):
         current = self._model.item_at(row)
         if current is None or current.vid != item.vid:
             return  # folder moved on underneath us; ignore stale result
+        self._grid.delegate().forget_pixmap(str(item.thumbnail_path))
         self._model.update_item(row, item)
 
     def _on_thumb_failed(self, path: str) -> None:
@@ -1403,7 +1404,7 @@ class MainWindow(QMainWindow):
         new_item = VideoItem(new_path, st.st_size, st.st_mtime)
         thumb = self._cache.rename(item, new_item)
         if thumb is not None:
-            new_item = new_item.with_thumbnail(thumb)
+            new_item = new_item.with_thumbnail(thumb, item.aspect)
         self._db.rename_scan_entry(
             item.path.as_posix(), new_path.as_posix()
         )

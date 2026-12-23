@@ -29,7 +29,7 @@ exit_dialog.ask_exit_choices = lambda parent, folder, video_count: (
 )
 
 
-def make_video(path: Path, seconds: int, hue: int) -> None:
+def make_video(path: Path, seconds: int, hue: int, size: str) -> None:
     if path.suffix == ".webm":
         vcodec, acodec = "libvpx-vp9", "libopus"
     else:
@@ -39,7 +39,7 @@ def make_video(path: Path, seconds: int, hue: int) -> None:
             config.ffmpeg_path(),
             "-v", "error", "-y",
             "-f", "lavfi",
-            "-i", f"testsrc2=duration={seconds}:size=640x360:rate=24",
+            "-i", f"testsrc2=duration={seconds}:size={size}:rate=24",
             "-f", "lavfi", "-i", f"sine=frequency={220 + hue}:duration={seconds}",
             "-c:v", vcodec, "-preset", "ultrafast",
             "-c:a", acodec, "-shortest",
@@ -59,8 +59,9 @@ def main() -> None:
     vid.mkdir()
     names = ["alpha.mp4", "beta.mkv", "gamma.mov", "delta.webm", "epsilon.m4v",
              "zeta.avi", "eta.mp4", "theta.mp4", "iota.mp4", "kappa.mp4"]
+    sizes = ["640x360", "360x640", "480x480", "640x360", "860x360"]
     for i, name in enumerate(names):
-        make_video(vid / name, 6, i)
+        make_video(vid / name, 6, i, sizes[i % len(sizes)])
     print(f"generated {len(names)} videos in {vid}")
 
     app = QApplication(sys.argv)
@@ -87,8 +88,11 @@ def main() -> None:
     if ready < len(names):
         print("WARNING: not all thumbnails ready in time")
 
-    time.sleep(0.3)
-    app.processEvents()
+    # Let the grid's coalesced reflow settle (tile widths follow the videos).
+    settle = time.time() + 0.5
+    while time.time() < settle:
+        app.processEvents()
+        time.sleep(0.02)
     out = Path(__file__).parent / "screenshot-offscreen.png"
     ok = win.grab().save(str(out))
     print(f"screenshot saved: {out} ({ok})")

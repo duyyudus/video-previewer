@@ -45,6 +45,8 @@ class VideoItem:
     vcodec: str | None = None
     thumbnail_path: Path | None = None
     thumb_ready: bool = False
+    # Displayed shape (width / height), measured on the thumbnail.
+    aspect: float | None = None
     # Memoized cache identity (not part of init/equality/repr). The identity
     # inputs (path|size|mtime) never change on a live instance — ``with_*``
     # produce replacements — so sha1 is computed at most once per item
@@ -62,6 +64,20 @@ class VideoItem:
             self._vid = video_id(self.path, self.size, self.modified)
         return self._vid
 
+    @property
+    def display_aspect(self) -> float | None:
+        """Best known displayed shape (width / height), None when unknown.
+
+        The thumbnail's own shape wins: ``width``/``height`` are the *coded*
+        size, which ignores rotation metadata (phone videos) and non-square
+        pixels.
+        """
+        if self.aspect:
+            return self.aspect
+        if self.width and self.height:
+            return self.width / self.height
+        return None
+
     def with_metadata(
         self,
         duration_ms: int | None,
@@ -77,8 +93,12 @@ class VideoItem:
             vcodec=vcodec,
         ))
 
-    def with_thumbnail(self, path: Path) -> "VideoItem":
-        return self._carry(replace(self, thumbnail_path=path, thumb_ready=True))
+    def with_thumbnail(
+        self, path: Path, aspect: float | None = None
+    ) -> "VideoItem":
+        return self._carry(replace(
+            self, thumbnail_path=path, thumb_ready=True, aspect=aspect
+        ))
 
     def without_cached_data(self) -> "VideoItem":
         """Return the scanned file identity without derived cache fields."""
@@ -90,6 +110,7 @@ class VideoItem:
             vcodec=None,
             thumbnail_path=None,
             thumb_ready=False,
+            aspect=None,
         ))
 
     def _carry(self, new: "VideoItem") -> "VideoItem":

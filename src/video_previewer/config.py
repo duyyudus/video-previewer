@@ -67,9 +67,14 @@ DEFAULTS: dict[str, Any] = {
     # Scanner: items emitted per batch.
     "scan_batch": 64,
     # Grid layout: preferred tile width (px); tile aspect (w/h); filename
-    # row height (px); tile spacing (px); column-count bounds.
+    # row height (px); tile spacing (px); column-count bounds. Width, aspect
+    # and columns describe a standard tile, which sets the common tile height.
     "cell_width": 220,
     "cell_aspect": 9 / 16,
+    # Tiles share one height; each width follows its video's shape (w/h),
+    # clamped to these bounds (beyond them the thumbnail is center-cropped).
+    "min_tile_aspect": 0.4,
+    "max_tile_aspect": 3.0,
     "filename_row": 24,
     "grid_spacing": 8,
     "min_cols": 2,
@@ -128,6 +133,8 @@ PROBE_TIMEOUT: int
 THUMB_CONCURRENCY: int
 SCAN_BATCH: int
 CELL_WIDTH: int
+MIN_TILE_ASPECT: float
+MAX_TILE_ASPECT: float
 CELL_ASPECT: float
 FILENAME_ROW: int
 GRID_SPACING: int
@@ -316,6 +323,7 @@ def load_settings() -> None:
     global SUPPORTED_EXTENSIONS, THUMB_WIDTH, THUMB_POSITION_RATIO
     global THUMB_FALLBACK_SECONDS, THUMB_EXTRACT_TIMEOUT, PROBE_TIMEOUT
     global THUMB_CONCURRENCY, SCAN_BATCH, CELL_WIDTH, CELL_ASPECT
+    global MIN_TILE_ASPECT, MAX_TILE_ASPECT
     global FILENAME_ROW, GRID_SPACING, MIN_COLS, MAX_COLS
     global DRAG_PREVIEW_WIDTH, DRAG_PREVIEW_HEIGHT
     global AUTOPLAY_DELAY_MS, SEEK_THROTTLE_MS, DOUBLE_CLICK_MAX_DIST
@@ -341,6 +349,10 @@ def load_settings() -> None:
     SCAN_BATCH = _num("scan_batch", int, minimum=1)
     CELL_WIDTH = _num("cell_width", int, minimum=1)
     CELL_ASPECT = _num("cell_aspect", float, minimum=0.01)
+    MIN_TILE_ASPECT = _num("min_tile_aspect", float, minimum=0.1)
+    MAX_TILE_ASPECT = max(
+        MIN_TILE_ASPECT, _num("max_tile_aspect", float, minimum=0.1)
+    )
     FILENAME_ROW = _num("filename_row", int, minimum=0)
     GRID_SPACING = _num("grid_spacing", int, minimum=0)
     MIN_COLS = _num("min_cols", int, minimum=1)

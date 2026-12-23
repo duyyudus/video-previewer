@@ -48,15 +48,22 @@ thumb_concurrency: null
 scan_batch: 64
 
 # --- Grid layout ------------------------------------------------------------------
-# Preferred tile width in pixels.
+# All tiles share one height; each tile's width follows its video's shape.
+# The height is that of a standard tile: cell_width x cell_aspect, scaled so
+# that a whole number of standard tiles fills the window width.
+# Preferred standard tile width in pixels.
 cell_width: 220
-# Tile aspect ratio, width / height (9/16 = 0.5625).
+# Standard tile shape, height / width (9/16 = 0.5625).
 cell_aspect: 0.5625
+# Narrowest and widest tile shape, width / height. Videos beyond these bounds
+# are center-cropped.
+min_tile_aspect: 0.4
+max_tile_aspect: 3.0
 # Pixels reserved for the filename row below the thumbnail.
 filename_row: 24
 # Spacing between tiles, in pixels.
 grid_spacing: 8
-# Minimum and maximum number of columns.
+# Minimum and maximum number of standard tiles per row.
 min_cols: 2
 max_cols: 10
 # Compact translucent label carried beside the pointer during a video drag.

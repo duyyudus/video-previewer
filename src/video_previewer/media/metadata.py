@@ -20,6 +20,8 @@ class ProbeResult:
     width: int | None
     height: int | None
     vcodec: str | None
+    # False for anamorphic video: displayed in another shape than width x height.
+    square_pixels: bool = True
 
 
 def probe_video(path: Path, ffprobe: str | None = None) -> ProbeResult | None:
@@ -31,7 +33,7 @@ def probe_video(path: Path, ffprobe: str | None = None) -> ProbeResult | None:
         ffprobe,
         "-v", "error",
         "-select_streams", "v:0",
-        "-show_entries", "stream=width,height,codec_name",
+        "-show_entries", "stream=width,height,codec_name,sample_aspect_ratio",
         "-show_entries", "format=duration",
         "-of", "json",
         str(path),
@@ -62,7 +64,17 @@ def probe_video(path: Path, ffprobe: str | None = None) -> ProbeResult | None:
     width = _to_int(stream.get("width"))
     height = _to_int(stream.get("height"))
     vcodec = stream.get("codec_name")
-    return ProbeResult(duration_ms, width, height, vcodec)
+    return ProbeResult(
+        duration_ms, width, height, vcodec,
+        _is_square(stream.get("sample_aspect_ratio")),
+    )
+
+
+def _is_square(sar: object) -> bool:
+    """True for a ~1:1 pixel aspect ratio, or one that is absent/unknown."""
+    num, _, den = str(sar or "").partition(":")
+    n, d = _to_int(num), _to_int(den)
+    return not n or not d or abs(n / d - 1.0) <= 0.01
 
 
 def _to_int(value: object) -> int | None:

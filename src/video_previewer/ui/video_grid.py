@@ -20,7 +20,16 @@ import os
 import sys
 import time
 
-from PySide6.QtCore import QByteArray, QEvent, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import (
+    QByteArray,
+    QEvent,
+    QModelIndex,
+    QPoint,
+    QRect,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QCursor,
     QDrag,
@@ -40,13 +49,17 @@ from ..media.rotator import RotateDirection
 from ..media.seek_bar import WIDGET_HEIGHT as SEEK_STRIP_HEIGHT
 from ..models.video_model import VideoModel
 from ..open_external import open_externally
-from .video_delegate import VideoDelegate, cell_height
+from .video_delegate import VideoDelegate
 
 log = logging.getLogger(__name__)
 
 #: Temporary pointer-event tracing for diagnosing hover/scrub issues.
 #: Run with VIDEO_PREVIEWER_DEBUG_POINTER=1 to enable.
 _DEBUG_POINTER = bool(os.environ.get("VIDEO_PREVIEWER_DEBUG_POINTER"))
+
+#: Thumbnail results arrive one by one and each may change a tile's width;
+#: re-flow the grid at most once per this interval (ms).
+_REFLOW_INTERVAL_MS = 200
 
 # QDrag's default action is not enough to override Explorer's contextual
 # copy/move choice (notably across volumes). This native clipboard format is
@@ -128,7 +141,8 @@ class VideoGrid(QListView):
         self.setViewMode(QListView.ViewMode.IconMode)
         self.setResizeMode(QListView.ResizeMode.Adjust)
         self.setWrapping(True)
-        self.setUniformItemSizes(True)
+        # Same height everywhere, but each width follows the video's shape.
+        self.setUniformItemSizes(False)
         self.setMovement(QListView.Movement.Static)
         # Click / Ctrl+click / Shift+click / rubber band select tiles; the
         # window runs actions (F2 rename, Delete) off this selection. Focus
@@ -145,7 +159,12 @@ class VideoGrid(QListView):
         self.setDragEnabled(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
-        self._apply_grid_size(self.viewport().width())
+        self._apply_tile_size(self.viewport().width())
+        self._reflow = QTimer(self)
+        self._reflow.setSingleShot(True)
+        self._reflow.setInterval(_REFLOW_INTERVAL_MS)
+        self._reflow.timeout.connect(self._reflow_tiles)
+        model.aspect_changed.connect(self._on_aspect_changed)
 
         self.viewport().installEventFilter(self)
 
@@ -182,13 +201,15 @@ class VideoGrid(QListView):
 
     # -- responsive layout ---------------------------------------------------------
 
-    def _apply_grid_size(self, viewport_width: int) -> None:
+    def _apply_tile_size(self, viewport_width: int) -> None:
+        """Derive the common tile height from the viewport width.
+
+        The height is that of a standard (``CELL_ASPECT``) tile when a whole
+        number of them fills the row; the view then flows the tiles, each as
+        wide as its video's shape asks for.
+        """
         if viewport_width <= 0:
             return
-        # QListView IconMode tiles cells back-to-back (setSpacing is ignored
-        # with an explicit grid size), so the gutter is part of the cell
-        # pitch: the delegate draws the card inset by GRID_SPACING on the
-        # right and bottom, which yields the visible gutter.
         cols = max(
             config.MIN_COLS,
             min(
@@ -201,11 +222,42 @@ class VideoGrid(QListView):
             (viewport_width - 2 * config.GRID_SPACING) // cols,
         )
         w = pitch - config.GRID_SPACING
-        self.setGridSize(QSize(pitch, cell_height(w) + config.GRID_SPACING))
+        if self._delegate.set_tile_metrics(
+            int(w * config.CELL_ASPECT), viewport_width - 2 * config.GRID_SPACING
+        ):
+            self.scheduleDelayedItemsLayout()
+
+    def _on_aspect_changed(self, old: float | None, new: float | None) -> None:
+        if self._delegate.tile_width(old) == self._delegate.tile_width(new):
+            return  # e.g. a 16:9 video in its 16:9 placeholder
+        if not self._reflow.isActive():
+            self._reflow.start()
+
+    def _reflow_tiles(self) -> None:
+        """Lay the tiles out again without moving what the user looks at."""
+        if self._closing:
+            return
+        bar = self.verticalScrollBar()
+        anchor = self._first_visible_index() if bar.value() > 0 else None
+        top = self.visualRect(anchor).top() if anchor is not None else 0
+        self.doItemsLayout()
+        if anchor is not None:
+            bar.setValue(bar.value() + self.visualRect(anchor).top() - top)
+        self._reposition_preview()
+
+    def _first_visible_index(self) -> QModelIndex | None:
+        # Every row starts at x = GRID_SPACING; the top edge may fall into
+        # the gutter between two rows, so probe just below it as well.
+        x = config.GRID_SPACING + 1
+        for y in (0, config.GRID_SPACING + 1):
+            index = self.indexAt(QPoint(x, y))
+            if index.isValid():
+                return index
+        return None
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        self._apply_grid_size(self.viewport().width())
+        self._apply_tile_size(self.viewport().width())
         self._reposition_preview()
 
     # -- pointer handling -------------------------------------------------------------
@@ -457,11 +509,7 @@ class VideoGrid(QListView):
                 self._player.leave()
 
     def _cell_rect(self, row: int) -> QRect:
-        # Card rect without the gutter: the preview video + seek bar align
-        # with the painted card, not the full cell pitch.
-        return self.visualRect(self._model.index(row)).adjusted(
-            0, 0, -config.GRID_SPACING, -config.GRID_SPACING
-        )
+        return self.visualRect(self._model.index(row))
 
     @staticmethod
     def _fraction_at(pos: QPoint, cell: QRect) -> float:

@@ -19,6 +19,7 @@ from PySide6.QtCore import (
     QMimeData,
     Qt,
     QUrl,
+    Signal,
 )
 
 from .sorting import SortKey, SortOrder, SortValue, item_sort_key
@@ -34,6 +35,11 @@ class VideoModel(QAbstractListModel):
     ThumbReadyRole = Qt.UserRole + 6
     ThumbnailPathRole = Qt.UserRole + 7
     VidRole = Qt.UserRole + 8
+    AspectRole = Qt.UserRole + 9
+
+    #: An item's displayed shape changed in place: (old, new) width / height,
+    #: None when unknown. The grid re-flows its variable-width tiles on this.
+    aspect_changed = Signal(object, object)
 
     _ALL_ROLES = [
         Qt.DisplayRole,
@@ -45,6 +51,7 @@ class VideoModel(QAbstractListModel):
         ThumbReadyRole,
         ThumbnailPathRole,
         VidRole,
+        AspectRole,
     ]
 
     def __init__(self, parent=None) -> None:
@@ -70,9 +77,12 @@ class VideoModel(QAbstractListModel):
         return 0
 
     def data(self, index: QModelIndex, role: int = Qt.DisplayRole) -> object:
-        if not index.isValid() or not 0 <= index.row() < len(self._items):
+        row = index.row()  # -1 for an invalid index
+        if not 0 <= row < len(self._items):
             return None
-        item = self._items[index.row()]
+        item = self._items[row]
+        if role == self.AspectRole:  # first: every layout asks every row
+            return item.display_aspect
         if role in (Qt.DisplayRole, self.FilenameRole):
             return item.filename
         if role == self.PathRole:
@@ -271,6 +281,8 @@ class VideoModel(QAbstractListModel):
             return
         previous = self._items[row]
         self._items[row] = item
+        if previous.display_aspect != item.display_aspect:
+            self.aspect_changed.emit(previous.display_aspect, item.display_aspect)
         # Late metadata never moves a row; only a sort key that actually
         # changed does, i.e. a re-scanned or re-encoded file's mtime or size
         # under the matching sort (the name sort keys off the path, which
@@ -322,6 +334,8 @@ class VideoModel(QAbstractListModel):
         self._items[row] = item
         self._rows[normalize_path(item.path)] = row
         self._keys[row] = self._key_of(item)
+        if previous.display_aspect != item.display_aspect:
+            self.aspect_changed.emit(previous.display_aspect, item.display_aspect)
         if not self._resort():
             idx = self.index(row)
             self.dataChanged.emit(idx, idx, list(self._ALL_ROLES))

@@ -8,6 +8,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from PySide6.QtGui import QImageReader
+
 from .. import config
 from .process_flags import WINDOWLESS_CREATION_FLAGS
 
@@ -87,6 +89,18 @@ def extract_thumbnail(
     return ExtractOutcome.FAILED
 
 
+def thumbnail_aspect(path: Path) -> float | None:
+    """Shape (width / height) of a thumbnail JPEG, read from its header only.
+
+    This is the *displayed* shape of the video: ffmpeg has already applied
+    rotation metadata and non-square pixels by the time it writes the frame.
+    """
+    size = QImageReader(str(path)).size()
+    if size.width() <= 0 or size.height() <= 0:
+        return None
+    return size.width() / size.height()
+
+
 def _extract(ffmpeg: str, video: Path, out: Path, t: float, width: int) -> ExtractOutcome:
     tmp = out.with_name(out.name + ".tmp")
     cmd = [
@@ -96,7 +110,9 @@ def _extract(ffmpeg: str, video: Path, out: Path, t: float, width: int) -> Extra
         "-ss", f"{t:.3f}",
         "-i", str(video),
         "-frames:v", "1",
-        "-vf", f"scale={width}:-2",
+        # ``dar`` includes the sample aspect ratio, so anamorphic videos come
+        # out in their displayed shape, with square pixels.
+        "-vf", f"scale=w={width}:h=max(2\\,trunc({width}/dar/2)*2),setsar=1",
         "-f", "image2",  # temp filename has a .tmp extension; force JPEG output
         str(tmp),
     ]

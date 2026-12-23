@@ -72,7 +72,7 @@ class ThumbnailCache:
             return item  # known-broken file, or a row without a thumbnail yet
         thumb = Path(row.thumbnail)
         if thumb.exists():
-            item = item.with_thumbnail(thumb)
+            item = item.with_thumbnail(thumb, row.aspect)
         return item
 
     def store_failed(
@@ -112,6 +112,7 @@ class ThumbnailCache:
         width: int | None,
         height: int | None,
         vcodec: str | None,
+        aspect: float | None = None,
     ) -> None:
         self._db.upsert_video(
             vid=item.vid,
@@ -124,6 +125,7 @@ class ThumbnailCache:
             height=height,
             vcodec=vcodec,
             failed=False,  # a success always clears an earlier failure
+            aspect=aspect,
         )
 
     def rename(self, old: VideoItem, new: VideoItem) -> Path | None:
@@ -160,6 +162,7 @@ class ThumbnailCache:
             height=row.height,
             vcodec=row.vcodec,
             failed=row.failed,
+            aspect=row.aspect,
         )
         if new.vid != old.vid:
             # A case-only rename on Windows keeps the vid (paths hash

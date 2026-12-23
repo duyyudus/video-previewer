@@ -43,26 +43,50 @@ class VideoDelegate(QStyledItemDelegate):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._pixmaps: OrderedDict[tuple[str, int], QPixmap] = OrderedDict()
+        # Common thumbnail height of all tiles, and the widest a tile may get.
+        self._image_height = max(1, int(config.CELL_WIDTH * config.CELL_ASPECT))
+        self._max_width: int | None = None
+        # Tile size per shape: a layout asks for every row's size, and a
+        # folder holds few distinct shapes.
+        self._sizes: dict[float | None, QSize] = {}
 
     # -- sizing ---------------------------------------------------------------
 
+    def set_tile_metrics(self, image_height: int, max_width: int) -> bool:
+        """Set the common thumbnail height and width cap; True if changed."""
+        metrics = (max(1, image_height), max(1, max_width))
+        if metrics == (self._image_height, self._max_width):
+            return False
+        self._image_height, self._max_width = metrics
+        self._sizes.clear()
+        return True
+
+    def tile_width(self, aspect: float | None) -> int:
+        """Tile width for a video of shape *aspect* (None: standard tile)."""
+        if not aspect:
+            aspect = 1.0 / config.CELL_ASPECT
+        aspect = max(config.MIN_TILE_ASPECT, min(config.MAX_TILE_ASPECT, aspect))
+        width = max(1, round(self._image_height * aspect))
+        return width if self._max_width is None else min(width, self._max_width)
+
     def sizeHint(self, option, index) -> QSize:  # noqa: N802
-        w = option.rect.width() or config.CELL_WIDTH
-        return QSize(w, cell_height(w))
+        aspect = index.data(VideoModel.AspectRole)
+        size = self._sizes.get(aspect)
+        if size is None:
+            size = self._sizes[aspect] = QSize(
+                self.tile_width(aspect), self._image_height + config.FILENAME_ROW
+            )
+        return size
 
     # -- painting ---------------------------------------------------------------
 
     def paint(self, painter: QPainter, option, index) -> None:
-        # The cell pitch includes the grid gutter (IconMode ignores
-        # setSpacing); draw the card inset so the gutter stays visible.
-        item_rect = QRect(option.rect).adjusted(
-            0, 0, -config.GRID_SPACING, -config.GRID_SPACING
-        )
+        item_rect = QRect(option.rect)
         img_rect = QRect(
             item_rect.left(),
             item_rect.top(),
             item_rect.width(),
-            int(item_rect.width() * config.CELL_ASPECT),
+            max(1, item_rect.height() - config.FILENAME_ROW),
         )
         name_rect = item_rect.adjusted(2, img_rect.height() + 2, -2, 0)
 
@@ -167,12 +191,13 @@ class VideoDelegate(QStyledItemDelegate):
             return QPixmap()
         return QPixmap.fromImage(image)
 
+    def forget_pixmap(self, path: str) -> None:
+        """Drop decoded copies of *path* (its JPEG may have been rewritten)."""
+        for key in [k for k in self._pixmaps if k[0] == path]:
+            del self._pixmaps[key]
+
     def clear_pixmap_cache(self) -> None:
         self._pixmaps.clear()
-
-
-def cell_height(width: int) -> int:
-    return int(width * config.CELL_ASPECT) + config.FILENAME_ROW
 
 
 def cover_source(pix: QPixmap, dst: QRect) -> QRect:

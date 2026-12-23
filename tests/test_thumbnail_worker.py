@@ -84,7 +84,7 @@ def test_queue_dedups_pending_and_clears_on_demand(qapp, cache_dir, monkeypatch)
     q.request(VideoItem(Path("/v/a.mp4"), 10, 1.0))  # same vid -> deduped
     assert q.pending_count() == 2
 
-    q.request(a.with_thumbnail(Path("/t/a.jpg")))  # thumb_ready -> ignored
+    q.request(a.with_thumbnail(Path("/t/a.jpg"), 16 / 9))  # thumb_ready -> ignored
     assert q.pending_count() == 2
 
     q.clear_pending()  # folder switch: queued work for the old folder is dropped
@@ -159,7 +159,7 @@ def test_existing_thumbnail_wins_over_failure_marker(qapp, cache_dir, db, monkey
     thumb.write_bytes(b"jpeg")
     db.upsert_video(
         item.vid, item.path.as_posix(), item.size, item.modified,
-        str(thumb), 4000, failed=True,
+        str(thumb), 4000, failed=True, aspect=16 / 9,
     )
 
     def boom(*args, **kwargs):
