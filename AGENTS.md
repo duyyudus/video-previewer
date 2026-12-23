@@ -63,7 +63,8 @@ src/video_previewer/
 │   │                  #   (rubber band) never becomes a drag
 │   ├── video_delegate.py  # tile painting (thumbnail + filename), hover/scrub
 │   ├── info_bar.py    # thin bar under the grid: selection count + total
-│   │                  #   size (recomputed once per burst of changes)
+│   │                  #   size (recomputed once per burst of changes) +
+│   │                  #   the thumbnail size slider
 │   ├── rename_dialog.py   # F2 rename: edit the stem, extension fixed
 │   ├── rotate_dialog.py   # rotate + ratio + convert: overwrite-or-backup prompts,
 │   │                  #   extract-frames format + sampling prompt +
@@ -183,7 +184,8 @@ scripts/render_check.py
   (`set_layout_deferred`) and settle once when the scan finishes — resorting
   per batch is quadratic in the file count.
 - **Tile widths follow the video's shape.** All tiles share one height (that of
-  a `cell_width` x `cell_aspect` tile fitted to the viewport); the width is
+  a `cell_width` x `cell_aspect` tile fitted to the viewport, times
+  `VideoGrid.tile_scale` from the slider / Ctrl+wheel); the width is
   `VideoItem.display_aspect` times it, clamped to `min_tile_aspect` /
   `max_tile_aspect`. The shape is measured on the thumbnail JPEG in the worker
   (`videos.aspect`), because ffprobe's width/height ignore rotation metadata
@@ -211,6 +213,7 @@ scripts/render_check.py
   as do the window geometry, the sidebar toggle, its split width, the Quick
   access pins (`SETTING_QUICK_ACCESS`) and their split height, and the
   grid's sort key + order (`config.SETTING_SORT_KEY` / `SETTING_SORT_ORDER`),
+  the thumbnail size (`SETTING_TILE_SCALE`),
   and the custom folder for extracted frames (`SETTING_FRAMES_DIR`, set in
   the Settings panel's Frames tab; unset = next to each video).
 

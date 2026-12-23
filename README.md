@@ -122,6 +122,9 @@ Then click **Open Folder…** and pick a folder with videos.
   usual; after a move the grid drops the gone tiles. Pressing on a tile's
   **timeline bar** stays a scrub gesture, so scrubbing never turns into an
   accidental drag — grab the thumbnail to drag.
+* Drag the **Thumbnail size** slider under the grid, or hold **Ctrl** and turn
+  the mouse wheel over the grid, to make thumbnails smaller or larger
+  (50–300%, remembered).
 * The **Sidebar** button shows or hides the folder tree; dragging the divider
   resizes it (both are remembered).
 * The last opened folder and the window size/position are restored on next

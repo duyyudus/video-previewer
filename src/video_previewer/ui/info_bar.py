@@ -1,16 +1,19 @@
 """Thin info bar under the grid: extra facts about the current view.
 
-Currently shows the selection's file count and total size on disk.
+Shows the selection's file count and total size on disk, plus the slider
+that sets the thumbnail size.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QWidget
 
 from ..models.video_model import VideoModel
 from .settings_dialog import format_byte_size
-from .video_grid import VideoGrid
+from .video_grid import TILE_SCALE_MAX, TILE_SCALE_MIN, VideoGrid
+
+_SLIDER_WIDTH = 160
 
 
 class InfoBar(QWidget):
@@ -35,7 +38,28 @@ class InfoBar(QWidget):
         layout.setSpacing(12)
         layout.addWidget(self._selection_label)
         layout.addStretch(1)
-        self.setFixedHeight(self._selection_label.sizeHint().height() + 2)
+
+        size_label = QLabel("Thumbnail size", self)
+        size_label.setStyleSheet("color: #9a9aa5;")
+        self._size_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self._size_slider.setObjectName("thumbnailSize")
+        self._size_slider.setAccessibleName("Thumbnail size")
+        self._size_slider.setRange(TILE_SCALE_MIN, TILE_SCALE_MAX)
+        self._size_slider.setSingleStep(10)
+        self._size_slider.setPageStep(25)
+        self._size_slider.setFixedWidth(_SLIDER_WIDTH)
+        # Reachable by Tab, but a click must not take the keyboard away from
+        # the grid (F2, Delete act on its selection).
+        self._size_slider.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        layout.addWidget(size_label)
+        layout.addWidget(self._size_slider)
+        self._show_scale(grid.tile_scale)
+        self._size_slider.valueChanged.connect(grid.set_tile_scale)
+        grid.tile_scale_changed.connect(self._show_scale)
+        self.setFixedHeight(2 + max(
+            self._selection_label.sizeHint().height(),
+            self._size_slider.sizeHint().height(),
+        ))
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -50,6 +74,12 @@ class InfoBar(QWidget):
         model.rowsRemoved.connect(self._schedule)
         model.modelReset.connect(self._schedule)
         self.refresh()
+
+    def _show_scale(self, percent: int) -> None:
+        self._size_slider.setValue(percent)
+        self._size_slider.setToolTip(
+            f"Thumbnail size: {percent}% (or Ctrl + mouse wheel over the grid)"
+        )
 
     def _schedule(self, *_args) -> None:
         self._timer.start()
@@ -71,6 +101,10 @@ class InfoBar(QWidget):
         self._selection_label.setText(
             f"{count} {noun} selected · {format_byte_size(total)}"
         )
+
+    @property
+    def size_slider(self) -> QSlider:
+        return self._size_slider
 
     @property
     def selection_text(self) -> str:

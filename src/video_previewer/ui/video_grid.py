@@ -24,6 +24,7 @@ from PySide6.QtCore import (
     QByteArray,
     QEvent,
     QModelIndex,
+    QPersistentModelIndex,
     QPoint,
     QRect,
     Qt,
@@ -60,6 +61,13 @@ _DEBUG_POINTER = bool(os.environ.get("VIDEO_PREVIEWER_DEBUG_POINTER"))
 #: Thumbnail results arrive one by one and each may change a tile's width;
 #: re-flow the grid at most once per this interval (ms).
 _REFLOW_INTERVAL_MS = 200
+
+#: Thumbnail size bounds and Ctrl+wheel step, in percent of the standard tile.
+TILE_SCALE_MIN = 50
+TILE_SCALE_MAX = 300
+TILE_SCALE_DEFAULT = 100
+_TILE_SCALE_STEP = 10
+_WHEEL_NOTCH = 120  # angleDelta units per wheel notch
 
 # QDrag's default action is not enough to override Explorer's contextual
 # copy/move choice (notably across volumes). This native clipboard format is
@@ -104,6 +112,8 @@ class VideoGrid(QListView):
     #: signal across platforms, so existence is) and completes a source-side
     #: move when ``QDrag.exec()`` returns ``MoveAction``.
     drag_finished = Signal(list, Qt.DropAction)
+    #: The thumbnail size changed (percent of the standard tile).
+    tile_scale_changed = Signal(int)
 
     def __init__(self, model: VideoModel, parent=None) -> None:
         super().__init__(parent)
@@ -113,6 +123,11 @@ class VideoGrid(QListView):
         self._delegate = VideoDelegate(self)
         self.setItemDelegate(self._delegate)
         self._hover_row: int = -1
+        self._tile_scale = TILE_SCALE_DEFAULT
+        self._wheel_delta = 0  # Ctrl+wheel travel not yet worth a step
+        # Tile pinned across consecutive reflows: (index, its viewport top,
+        # the scroll value we left behind). Valid until the user scrolls.
+        self._anchor: tuple[QPersistentModelIndex, int, int] | None = None
         # Set while the window is tearing down: ``closeEvent`` keeps pumping
         # the event queue (to let workers drain) with the window still on
         # screen, and a stray hover/press there must stay inert.
@@ -205,11 +220,15 @@ class VideoGrid(QListView):
         """Derive the common tile height from the viewport width.
 
         The height is that of a standard (``CELL_ASPECT``) tile when a whole
-        number of them fills the row; the view then flows the tiles, each as
-        wide as its video's shape asks for.
+        number of them fills the row, times the user's thumbnail size; the
+        view then flows the tiles, each as wide as its video's shape asks for.
         """
+        if self._update_tile_metrics(viewport_width):
+            self.scheduleDelayedItemsLayout()
+
+    def _update_tile_metrics(self, viewport_width: int) -> bool:
         if viewport_width <= 0:
-            return
+            return False
         cols = max(
             config.MIN_COLS,
             min(
@@ -222,10 +241,40 @@ class VideoGrid(QListView):
             (viewport_width - 2 * config.GRID_SPACING) // cols,
         )
         w = pitch - config.GRID_SPACING
-        if self._delegate.set_tile_metrics(
-            int(w * config.CELL_ASPECT), viewport_width - 2 * config.GRID_SPACING
-        ):
-            self.scheduleDelayedItemsLayout()
+        return self._delegate.set_tile_metrics(
+            int(w * config.CELL_ASPECT) * self._tile_scale // 100,
+            viewport_width - 2 * config.GRID_SPACING,
+        )
+
+    @property
+    def tile_scale(self) -> int:
+        """Thumbnail size in percent of the standard tile."""
+        return self._tile_scale
+
+    def set_tile_scale(self, percent: int) -> None:
+        """Resize all thumbnails, keeping the scrolled-to tiles in view."""
+        percent = max(TILE_SCALE_MIN, min(TILE_SCALE_MAX, percent))
+        if self._closing or percent == self._tile_scale:
+            return
+        self._tile_scale = percent
+        # Another tile may end up under the pointer: stop the preview.
+        self._clear_hover()
+        if self._update_tile_metrics(self.viewport().width()):
+            self._reflow_tiles()
+        self.tile_scale_changed.emit(percent)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        if not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self._wheel_delta = 0
+            super().wheelEvent(event)
+            return
+        # Touchpads report fractions of a notch: collect them.
+        self._wheel_delta += event.angleDelta().y()
+        notches = int(self._wheel_delta / _WHEEL_NOTCH)
+        self._wheel_delta -= notches * _WHEEL_NOTCH
+        if notches:
+            self.set_tile_scale(self._tile_scale + notches * _TILE_SCALE_STEP)
+        event.accept()
 
     def _on_aspect_changed(self, old: float | None, new: float | None) -> None:
         if self._delegate.tile_width(old) == self._delegate.tile_width(new):
@@ -238,11 +287,24 @@ class VideoGrid(QListView):
         if self._closing:
             return
         bar = self.verticalScrollBar()
-        anchor = self._first_visible_index() if bar.value() > 0 else None
-        top = self.visualRect(anchor).top() if anchor is not None else 0
+        # Keep the previous reflow's anchor while the user has not scrolled:
+        # picking the row's first tile anew each time would creep upwards
+        # over a slider drag.
+        kept = self._anchor
+        if kept is None or kept[2] != bar.value() or not kept[0].isValid():
+            first = self._first_visible_index() if bar.value() > 0 else None
+            kept = None if first is None else (
+                QPersistentModelIndex(first), self.visualRect(first).top(), 0
+            )
         self.doItemsLayout()
-        if anchor is not None:
-            bar.setValue(bar.value() + self.visualRect(anchor).top() - top)
+        self._anchor = None
+        if kept is not None:
+            index, top, _ = kept
+            rect = self.visualRect(QModelIndex(index))
+            # A tile that shrank must not slip out above the viewport.
+            top_now = max(top, 1 - rect.height())
+            bar.setValue(bar.value() + rect.top() - top_now)
+            self._anchor = (index, top, bar.value())
         self._reposition_preview()
 
     def _first_visible_index(self) -> QModelIndex | None:

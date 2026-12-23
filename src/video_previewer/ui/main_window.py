@@ -62,7 +62,7 @@ from ..ui.folder_sidebar import FolderSidebar
 from ..ui.info_bar import InfoBar
 from ..ui.quick_access import QuickAccessList
 from ..ui.settings_dialog import CacheClearJob, SettingsDialog
-from ..ui.video_grid import VideoGrid
+from ..ui.video_grid import TILE_SCALE_DEFAULT, VideoGrid
 from ..workers.aspect_worker import AspectJob, AspectReport, AspectSignals
 from ..workers.convert_worker import ConvertJob, ConvertReport, ConvertSignals
 from ..workers.encode_job import EncodeJob
@@ -341,6 +341,15 @@ class MainWindow(QMainWindow):
                 SortOrder.ASC,
             ),
         )
+
+        # Restore the remembered thumbnail size (junk means the default).
+        try:
+            scale = int(self._settings.value(
+                config.SETTING_TILE_SCALE, TILE_SCALE_DEFAULT
+            ))
+        except (TypeError, ValueError):
+            scale = TILE_SCALE_DEFAULT
+        self._grid.set_tile_scale(scale)
 
         # Restore the last opened folder (if it still exists).
         last = self._settings.value(config.SETTING_LAST_FOLDER)
@@ -1443,6 +1452,7 @@ class MainWindow(QMainWindow):
         self._settings.setValue(
             config.SETTING_QUICK_ACCESS_SPLITTER, self._sidebar_pane.saveState()
         )
+        self._settings.setValue(config.SETTING_TILE_SCALE, self._grid.tile_scale)
         self._settings.sync()
         folder = self._current_folder
         # Ask before draining so the user is not kept waiting for workers.

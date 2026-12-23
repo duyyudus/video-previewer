@@ -6,8 +6,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QImage, QWheelEvent
+from PySide6.QtWidgets import QApplication
 
 from video_previewer import config
 from video_previewer.cache.cache import ThumbnailCache
@@ -16,7 +17,8 @@ from video_previewer.media import metadata, thumbnailer
 from video_previewer.media.thumbnailer import ExtractOutcome
 from video_previewer.models.video_item import VideoItem
 from video_previewer.models.video_model import VideoModel
-from video_previewer.ui.video_grid import VideoGrid
+from video_previewer.ui.main_window import MainWindow
+from video_previewer.ui.video_grid import TILE_SCALE_MAX, TILE_SCALE_MIN, VideoGrid
 from video_previewer.workers.thumbnail_worker import ThumbnailQueue, ThumbSignals, _ThumbJob
 from conftest import HAS_FFMPEG, make_video, pump
 
@@ -256,3 +258,77 @@ def test_anamorphic_thumbnail_uses_square_pixels(tmp_path):
     thumb = tmp_path / "t.jpg"
     assert thumbnailer.extract_thumbnail(out, thumb, 1000) is ExtractOutcome.OK
     assert thumbnailer.thumbnail_aspect(thumb) == pytest.approx(16 / 9, rel=0.01)
+
+
+# -- thumbnail size control --------------------------------------------------------
+
+
+def _wheel(grid: VideoGrid, delta: int, modifiers=Qt.KeyboardModifier.ControlModifier) -> None:
+    pos = QPointF(grid.viewport().rect().center())
+    QApplication.sendEvent(grid.viewport(), QWheelEvent(
+        pos, grid.viewport().mapToGlobal(pos), QPoint(), QPoint(0, delta),
+        Qt.MouseButton.NoButton, modifiers, Qt.ScrollPhase.NoScrollPhase, False,
+    ))
+
+
+def test_scale_resizes_tiles_proportionally(qapp):
+    grid, model = _grid(qapp, [_item(0, 9 / 16)])
+    before = grid.visualRect(model.index(0))
+    grid.set_tile_scale(200)
+    after = grid.visualRect(model.index(0))
+    name = config.FILENAME_ROW
+    assert after.height() - name == 2 * (before.height() - name)
+    assert after.width() == pytest.approx(2 * before.width(), abs=2)
+
+
+def test_ctrl_wheel_scales_and_plain_wheel_scrolls(qapp):
+    grid, _ = _grid(qapp, [_item(i) for i in range(200)])
+    _wheel(grid, 120)
+    assert grid.tile_scale == 110 and grid.verticalScrollBar().value() == 0
+    _wheel(grid, -60)
+    assert grid.tile_scale == 110  # half a notch is not a step yet
+    _wheel(grid, -60)
+    assert grid.tile_scale == 100
+    _wheel(grid, -120, Qt.KeyboardModifier.NoModifier)
+    assert grid.tile_scale == 100 and grid.verticalScrollBar().value() > 0
+    _wheel(grid, 120 * 100)
+    assert grid.tile_scale == TILE_SCALE_MAX
+    _wheel(grid, -120 * 100)
+    assert grid.tile_scale == TILE_SCALE_MIN
+
+
+def test_slider_drag_does_not_creep_away(qapp):
+    grid, model = _grid(qapp, [_item(i, [16 / 9, 9 / 16, 1.0][i % 3]) for i in range(600)])
+    bar = grid.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    row = grid._first_visible_index().row()
+    for scale in (*range(100, 201, 5), *range(200, 59, -5), *range(60, 101, 5)):
+        grid.set_tile_scale(scale)
+        rect = grid.visualRect(model.index(row))
+        assert rect.intersects(grid.viewport().rect()), scale
+
+
+def test_size_slider_is_wired_and_remembered(qapp, cache_dir, file_settings):
+    win = MainWindow()
+    win.show()
+    try:
+        slider = win.info_bar.size_slider
+        slider.setValue(170)
+        assert win.grid.tile_scale == 170
+        win.grid.set_tile_scale(150)
+        assert slider.value() == 150
+    finally:
+        win.close()
+    again = MainWindow()
+    try:
+        assert again.grid.tile_scale == 150
+        assert again.info_bar.size_slider.value() == 150
+        again._settings.setValue(config.SETTING_TILE_SCALE, "junk")
+    finally:
+        again._settings.sync()
+    junk = MainWindow()
+    try:
+        assert junk.grid.tile_scale == 100
+    finally:
+        junk.close()
+        again.close()
